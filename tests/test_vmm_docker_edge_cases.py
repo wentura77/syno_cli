@@ -18,8 +18,8 @@ from syno_cli.client.docker import (
 )
 from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.commands.main import app
-from syno_cli.config import SynoSettings
 from syno_cli.constants import BYTES_IN_KB
+from tests.dsm import mock_settings
 
 runner = CliRunner()
 
@@ -138,7 +138,7 @@ async def test_vmm_create_guest_structures_validation(tmp_path: Path) -> None:
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     vmm = SynoVmmClient(base)
 
@@ -227,7 +227,7 @@ async def test_vmm_fallback_to_legacy_api_guest(tmp_path: Path) -> None:
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     vmm = SynoVmmClient(base)
 
@@ -306,7 +306,7 @@ async def test_docker_inspect_container(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     docker_client = SynoDockerClient(base)
 
@@ -349,7 +349,7 @@ async def test_docker_create_container_full_payload(tmp_path: Path) -> None:
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     docker = SynoDockerClient(base)
 

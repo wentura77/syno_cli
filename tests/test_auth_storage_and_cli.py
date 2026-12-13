@@ -72,7 +72,8 @@ def test_cli_auth_store_file_backend(tmp_path: Path) -> None:
     """Проверяет команду 'syno auth store --backend file' и создание зашифрованного файла."""
     cred_file = tmp_path / "cli_creds.enc"
 
-    with patch("syno_cli.commands.auth_cmd.settings") as mock_settings:
+    with patch("syno_cli.commands.auth_cmd.SynoSettings") as settings_factory:
+        mock_settings = settings_factory.return_value
         mock_settings.credentials_file = cred_file
 
         result = runner.invoke(
@@ -104,7 +105,8 @@ def test_cli_auth_status_display(tmp_path: Path) -> None:
     session_file = tmp_path / "session.json"
     save_credentials_to_file("status_user", "StatusPass!1", cred_file)
 
-    with patch("syno_cli.commands.auth_cmd.settings") as mock_settings:
+    with patch("syno_cli.commands.auth_cmd.SynoSettings") as settings_factory:
+        mock_settings = settings_factory.return_value
         mock_settings.base_url = "https://192.168.1.50:5001"
         mock_settings.user = "status_user"
         mock_settings.session_backend = "file"
@@ -128,7 +130,8 @@ def test_cli_auth_clear_removes_artifacts(tmp_path: Path) -> None:
     assert cred_file.exists()
     assert session_file.exists()
 
-    with patch("syno_cli.commands.auth_cmd.settings") as mock_settings:
+    with patch("syno_cli.commands.auth_cmd.SynoSettings") as settings_factory:
+        mock_settings = settings_factory.return_value
         mock_settings.credentials_file = cred_file
         mock_settings.session_file = session_file
         mock_settings.session_backend = "file"

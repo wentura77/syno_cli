@@ -5,8 +5,8 @@ from typing import Optional
 import typer
 
 from syno_cli.commands.common import CommandResult, cli_command
+from syno_cli.commands.connection import create_client
 from syno_cli.constants import DEFAULT_LOG_LINES
-from syno_cli.facade import SynoDSM
 from syno_cli.views.tables import render_system_logs
 
 logs_app = typer.Typer(help="Просмотр и фильтрация системных журналов DSM (Log Center).")
@@ -36,6 +36,6 @@ async def logs_list(
         CommandResult: Список записей журнала и функция отрисовки таблицы.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         logs = await nas.logs.list_logs(level=level, limit=lines, keyword=keyword)
         return logs, render_system_logs

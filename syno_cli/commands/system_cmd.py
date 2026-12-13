@@ -3,7 +3,7 @@
 import typer
 
 from syno_cli.commands.common import CommandResult, cli_command
-from syno_cli.facade import SynoDSM
+from syno_cli.commands.connection import create_client
 from syno_cli.views.tables import render_storage_disks, render_system_status
 
 system_app = typer.Typer(help="Системный мониторинг и состояние накопителей.")
@@ -32,7 +32,7 @@ def register_system_commands(app: typer.Typer) -> None:
             CommandResult: Словарь системных метрик и функция рендеринга панели.
         """
         _ = json_output
-        async with SynoDSM() as nas:
+        async with create_client() as nas:
             info = await nas.core.get_system_info()
             util = await nas.core.get_utilization()
             return {"info": info, "utilization": util}, lambda d: render_system_status(
@@ -53,6 +53,6 @@ def register_system_commands(app: typer.Typer) -> None:
             CommandResult: Данные о накопителях и функция рендеринга таблицы.
         """
         _ = json_output
-        async with SynoDSM() as nas:
+        async with create_client() as nas:
             data = await nas.core.get_storage_info()
             return data, render_storage_disks

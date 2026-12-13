@@ -3,7 +3,7 @@
 import asyncio
 from typing import Any
 
-from syno_cli.facade import SynoDSM
+from syno_cli.commands.connection import create_client
 
 
 def _split_incomplete_path(incomplete: str) -> tuple[str, str]:
@@ -54,7 +54,7 @@ def complete_remote_path(ctx: Any, args: Any, incomplete: str) -> list[str]:
     prefix_lower = prefix.lower()
 
     async def _fetch() -> list[str]:
-        async with SynoDSM() as nas:
+        async with create_client() as nas:
             items = await nas.files.list_dir(parent_dir)
             return [
                 _build_suggestion_path(parent_dir, str(item.get("name", "")), bool(item.get("isdir", False)))
@@ -74,7 +74,7 @@ def complete_container_names(ctx: Any, args: Any, incomplete: str) -> list[str]:
     prefix_lower = incomplete.lower().lstrip("/")
 
     async def _fetch() -> list[str]:
-        async with SynoDSM() as nas:
+        async with create_client() as nas:
             containers = await nas.docker.list_containers()
             names: list[str] = []
             for c in containers:

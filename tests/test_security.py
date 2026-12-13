@@ -86,8 +86,8 @@ def test_load_secured_credentials_from_storage(tmp_path: Path) -> None:
         assert cfg.password == "storage_secret_pass"
 
 
-def test_load_secured_credentials_preserves_explicit_user(tmp_path: Path) -> None:
-    """Проверяет сохранение явно заданного пользователя при подгрузке пароля из хранилища."""
+def test_load_secured_credentials_rejects_mismatched_user(tmp_path: Path) -> None:
+    """Запрещает подставлять пароль другого пользователя."""
     cred_file = tmp_path / "credentials.enc"
     cfg = SynoSettings(
         host="test-nas",
@@ -104,7 +104,7 @@ def test_load_secured_credentials_preserves_explicit_user(tmp_path: Path) -> Non
         cfg.load_secured_credentials()
 
         assert cfg.user == "explicit_user"
-        assert cfg.password == "storage_secret_pass"
+        assert not cfg.password
 
 
 def test_load_secured_credentials_skips_when_password_provided(tmp_path: Path) -> None:
@@ -126,8 +126,8 @@ def test_load_secured_credentials_skips_when_password_provided(tmp_path: Path) -
         assert cfg.password == "existing_password"
 
 
-def test_load_secured_credentials_fallback_defaults(tmp_path: Path) -> None:
-    """Проверяет применение значений по умолчанию (admin/password) при пустом хранилище."""
+def test_load_secured_credentials_no_defaults(tmp_path: Path) -> None:
+    """Оставляет поля пустыми, если учетные данные не заданы."""
     cred_file = tmp_path / "credentials.enc"
     cfg = SynoSettings(
         host="test-nas",
@@ -140,5 +140,5 @@ def test_load_secured_credentials_fallback_defaults(tmp_path: Path) -> None:
     with patch("syno_cli.credential_storage.get_credentials", return_value=None):
         cfg.load_secured_credentials()
 
-        assert cfg.user == "admin"
-        assert cfg.password == "password"
+        assert not cfg.user
+        assert not cfg.password

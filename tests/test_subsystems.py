@@ -12,13 +12,13 @@ from syno_cli.client.docker import SynoDockerClient
 from syno_cli.client.download_station import SynoDownloadStationClient
 from syno_cli.client.logs import SynoLogsClient
 from syno_cli.client.vmm import SynoVmmClient
-from syno_cli.config import SynoSettings
+from tests.dsm import mock_settings
 
 
 @pytest.mark.asyncio
 async def test_docker_and_vmm_operations(tmp_path: Path) -> None:
     """Проверяет базовые и расширенные операции Docker и VMM."""
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     recorded_calls: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -189,7 +189,7 @@ async def test_docker_and_vmm_operations(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_download_station_destination_normalization(tmp_path: Path) -> None:
     """Проверяет нормализацию пути destination при добавлении задачи Download Station."""
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     sent_destinations: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -229,7 +229,7 @@ async def test_download_station_destination_normalization(tmp_path: Path) -> Non
 @pytest.mark.asyncio
 async def test_syslog_operations(tmp_path: Path) -> None:
     """Проверяет получение системных журналов через SynoLogsClient."""
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
 
     def handler(request: httpx.Request) -> httpx.Response:
         params = dict(request.url.params)

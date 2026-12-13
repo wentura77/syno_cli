@@ -10,6 +10,7 @@ from syno_cli.client.core import SynoCoreClient
 from syno_cli.config import SynoSettings
 from syno_cli.exceptions import DsmAuthError
 from syno_cli.views.formatters import format_bytes, format_uptime
+from tests.dsm import mock_settings, request_params
 
 
 def test_formatters() -> None:
@@ -37,8 +38,8 @@ async def test_login_and_auto_relogin(tmp_path: Path) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal login_calls, sys_info_calls
-        api = request.url.params.get("api")
-        if api == "SYNO.API.Auth" and request.url.params.get("method") == "login":
+        api = request_params(request).get("api")
+        if api == "SYNO.API.Auth" and request_params(request).get("method") == "login":
             login_calls += 1
             return httpx.Response(
                 200, json={"success": True, "data": {"sid": f"sid_token_{login_calls}"}}
@@ -73,7 +74,7 @@ async def test_login_and_auto_relogin(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_login_invalid_credentials(tmp_path: Path) -> None:
     """Проверяет выброс исключения DsmAuthError при коде ошибки 400."""
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"success": False, "error": {"code": 400}})

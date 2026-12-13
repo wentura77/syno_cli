@@ -10,6 +10,7 @@ from syno_cli.client.base import BaseSynoClient
 from syno_cli.config import SynoSettings
 from syno_cli.credential_storage import get_credentials, save_credentials_to_file
 from syno_cli.exceptions import DsmAuthError
+from tests.dsm import request_params
 
 
 @pytest.mark.asyncio
@@ -19,10 +20,15 @@ async def test_auth_login_with_otp(tmp_path: Path) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal sent_otp
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
         if api == "SYNO.API.Auth" and method == "login":
-            sent_otp = request.url.params.get("otp_code")
+            assert request.method == "POST"
+            assert not request.url.query
+            form = request_params(request)
+            assert form["account"] == cfg.user
+            assert form["passwd"] == cfg.password
+            sent_otp = form.get("otp_code")
             if sent_otp == "123456":
                 return httpx.Response(200, json={"success": True, "data": {"sid": "2fa_session_ok"}})
             return httpx.Response(200, json={"success": False, "error": {"code": 404}})

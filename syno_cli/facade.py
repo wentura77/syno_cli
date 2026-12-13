@@ -26,7 +26,7 @@ class SynoDSM:
         ```python
         from syno_cli import SynoDSM
 
-        async with SynoDSM(host="192.168.1.50", user="admin", password="password") as nas:
+        async with SynoDSM() as nas:
             # Получить статус
             status = await nas.core.get_system_info()
             # Список файлов
@@ -48,6 +48,9 @@ class SynoDSM:
         session_backend: Optional[str] = None,
         settings: Optional[SynoSettings] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        *,
+        ca_cert: Path | None = None,
+        is_insecure: bool = False,
     ) -> None:
         """Инициализирует фасадный клиент DSM.
 
@@ -61,15 +64,18 @@ class SynoDSM:
             session_file: Путь к файлу кэша сессии.
             session_backend: Бэкенд хранения сессии (`'file'`, `'keyring'`, `'auto'`).
             settings: Готовый экземпляр `SynoSettings`.
+            ca_cert: Путь к файлу доверенных сертификатов CA (PEM).
+            is_insecure: Отключить проверку сертификата только для этого клиента.
             transport: Кастомный HTTP-транспорт для тестирования.
         """
         if settings is not None:
-            cfg = settings
+            cfg = settings if ca_cert is None else settings.model_copy(update={"ca_cert": ca_cert})
         else:
             overrides: dict[str, Any] = {
                 k: v
                 for k, v in {
                     "host": host,
+                    "ca_cert": ca_cert,
                     "port": port,
                     "user": user,
                     "password": password,
@@ -81,10 +87,10 @@ class SynoDSM:
                 if v is not None
             }
             cfg = SynoSettings(**overrides)
-            cfg.load_secured_credentials()
 
         self.base = BaseSynoClient(
             config=cfg,
+            is_insecure=is_insecure,
             transport=transport,
             session_backend=session_backend,
         )

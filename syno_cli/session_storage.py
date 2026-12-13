@@ -155,7 +155,7 @@ class EncryptedFileStorage(BaseSessionStorage):
         self.file_path: Path = file_path
 
     def _decode_content(self, content: str) -> dict[str, Any]:
-        """Расшифровывает или парсит содержимое файла сессии.
+        """Расшифровывает содержимое файла сессии и проверяет подпись Fernet.
 
         Args:
             content: Необработанная строка из файла сессии.
@@ -163,17 +163,9 @@ class EncryptedFileStorage(BaseSessionStorage):
         Returns:
             dict[str, Any]: Распарсенный словарь сессии.
         """
-        cipher = get_host_cipher()
-        try:
-            decrypted = cipher.decrypt(content.encode("utf-8")).decode("utf-8")
-            parsed = json.loads(decrypted)
-            return dict(parsed) if isinstance(parsed, dict) else {}
-        except InvalidToken:
-            if content.startswith("{"):
-                parsed_plain = json.loads(content)
-                if isinstance(parsed_plain, dict):
-                    return dict(parsed_plain)
-            raise
+        decrypted = get_host_cipher().decrypt(content.encode("utf-8"))
+        parsed = json.loads(decrypted)
+        return dict(parsed) if isinstance(parsed, dict) else {}
 
     def load(self) -> dict[str, Any]:
         """Читает и расшифровывает данные сессии с диска.
@@ -188,13 +180,16 @@ class EncryptedFileStorage(BaseSessionStorage):
             content = self.file_path.read_text(encoding="utf-8").strip()
             if not content:
                 return {}
+            if content.startswith("{"):
+                logger.warning("Незашифрованный кэш сессии пропущен.")
+                return {}
             return self._decode_content(content)
         except InvalidToken:
             logger.warning("Не удалось расшифровать сессию (файл перенесен с другого ПК).")
             self.clear()
             return {}
         except Exception as exc:
-            logger.debug("Ошибка чтения файла сессии %s: %s", self.file_path, exc)
+            logger.debug("Ошибка чтения файла сессии (%s)", type(exc).__name__)
             self.clear()
             return {}
 
@@ -214,7 +209,7 @@ class EncryptedFileStorage(BaseSessionStorage):
             self.file_path.write_text(encrypted, encoding="utf-8")
             self.file_path.chmod(SECURE_FILE_PERMISSIONS)
         except Exception as exc:
-            logger.warning("Не удалось сохранить зашифрованный файл сессии: %s", exc)
+            logger.warning("Не удалось сохранить зашифрованный файл сессии (%s)", type(exc).__name__)
 
     def clear(self) -> None:
         """Удаляет файл кэша сессии с диска."""
@@ -250,7 +245,7 @@ class KeyringStorage(BaseSessionStorage):
             parsed = json.loads(data)
             return dict(parsed) if isinstance(parsed, dict) else {}
         except Exception as exc:
-            logger.debug("Не удалось загрузить сессию из keyring: %s", exc)
+            logger.debug("Не удалось загрузить сессию из keyring (%s)", type(exc).__name__)
             return {}
 
     def save(self, session_data: dict[str, Any]) -> None:
@@ -268,8 +263,8 @@ class KeyringStorage(BaseSessionStorage):
             raw_json = json.dumps(session_data)
             keyring.set_password(self.service_name, self.session_key, raw_json)
         except Exception as exc:
-            logger.warning("Ошибка записи сессии в системный keyring: %s", exc)
-            raise KeyringError(f"Не удалось сохранить сессию в keyring: {exc}") from exc
+            logger.warning("Ошибка записи сессии в системный keyring (%s)", type(exc).__name__)
+            raise KeyringError("Не удалось сохранить сессию в keyring.") from None
 
     def clear(self) -> None:
         """Удаляет запись сессии из системной связки ключей."""

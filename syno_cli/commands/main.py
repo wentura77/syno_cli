@@ -2,7 +2,8 @@
 
 import typer
 
-from syno_cli.commands.auth_cmd import auth_app
+from syno_cli.commands.auth_cmd import auth_app, initialize
+from syno_cli.commands.connection import configure_connection
 from syno_cli.commands.docker_cmd import docker_app
 from syno_cli.commands.download_cmd import download_app
 from syno_cli.commands.files_cmd import files_app
@@ -12,12 +13,15 @@ from syno_cli.commands.vm_cmd import vm_app
 
 app = typer.Typer(
     name="syno",
+    callback=configure_connection,
+    pretty_exceptions_show_locals=False,
     help="Консольная утилита управления Synology NAS через официальный DSM Web API.",
     no_args_is_help=True,
 )
 
 # Системные команды верхнего уровня: status, storage
 register_system_commands(app)
+app.command("init")(initialize)
 
 # Подгруппы команд
 app.add_typer(auth_app, name="auth")

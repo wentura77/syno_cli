@@ -24,7 +24,7 @@ class _SampleModel(BaseModel):
 
 def test_cli_error_dispatcher_validation_error() -> None:
     """Проверяет возврат ExitCode.VALIDATION_ERROR (3) при ошибках схемы Pydantic."""
-    with patch("syno_cli.commands.system_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
 
         async def _raise_val_err() -> None:
@@ -40,7 +40,7 @@ def test_cli_error_dispatcher_validation_error() -> None:
 
 def test_cli_error_dispatcher_unexpected_error_modes() -> None:
     """Проверяет возврат ExitCode.UNEXPECTED_ERROR (5) в обычном режиме и в JSON."""
-    with patch("syno_cli.commands.system_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.core.get_system_info = AsyncMock(side_effect=RuntimeError("Fatal core breakdown"))
 
@@ -54,7 +54,7 @@ def test_cli_error_dispatcher_unexpected_error_modes() -> None:
         assert res_json.exit_code == ExitCode.UNEXPECTED_ERROR
         payload = json.loads(res_json.stderr)
         assert payload["error"] == "UnexpectedError"
-        assert "Fatal core breakdown" in payload["detail"]
+        assert "Fatal core breakdown" not in payload["detail"]
 
 
 # ---------------------------------------------------------------------------
@@ -69,7 +69,7 @@ def test_cli_files_ls_and_mkdir_and_rm() -> None:
         {"name": "folder", "isdir": True, "additional": {"size": 0, "time": {}}},
     ]
 
-    with patch("syno_cli.commands.files_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
         inst.files.list_dir = AsyncMock(return_value=mock_items)
         inst.files.mkdir = AsyncMock(return_value={"created": True})
@@ -105,7 +105,7 @@ def test_cli_files_download(tmp_path: Path) -> None:
     dest_dir.mkdir()
     fake_saved = dest_dir / "target.zip"
 
-    with patch("syno_cli.commands.files_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
         inst.files.download_file = AsyncMock(return_value=fake_saved)
 
@@ -125,7 +125,7 @@ def test_cli_files_download(tmp_path: Path) -> None:
 
 def test_cli_docker_ps_stats_and_pull() -> None:
     """Проверяет docker ps, docker stats и разбор тегов в docker pull."""
-    with patch("syno_cli.commands.docker_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
         inst.docker.list_containers = AsyncMock(return_value=[{"name": "c1", "status": "running"}])
         inst.docker.get_container_stats = AsyncMock(return_value=[{"name": "c1", "cpu": 5.0}])
@@ -154,7 +154,7 @@ def test_cli_docker_ps_stats_and_pull() -> None:
 
 def test_cli_docker_run_and_lifecycle() -> None:
     """Проверяет запуск, остановку, рестарт, удаление контейнеров и парсинг флагов run."""
-    with patch("syno_cli.commands.docker_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
         inst.docker.create_container = AsyncMock(return_value={"id": "new_id"})
         inst.docker.start_container = AsyncMock(return_value={"success": True})
@@ -196,7 +196,7 @@ def test_cli_docker_run_and_lifecycle() -> None:
 
 def test_cli_docker_compose_lifecycle(tmp_path: Path) -> None:
     """Проверяет команды управления проектами Docker Compose (list, down, restart, logs)."""
-    with patch("syno_cli.commands.docker_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
         inst.docker.list_projects = AsyncMock(return_value=[{"name": "app_stack", "status": "running"}])
         inst.docker.stop_project = AsyncMock(return_value={"success": True})
@@ -224,7 +224,7 @@ def test_cli_docker_compose_lifecycle(tmp_path: Path) -> None:
 
 def test_cli_download_commands() -> None:
     """Проверяет весь жизненный цикл задач Download Station в CLI."""
-    with patch("syno_cli.commands.download_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
         inst.downloads.get_statistic = AsyncMock(return_value={"speed_download": 500, "speed_upload": 100})
         inst.downloads.list_tasks = AsyncMock(return_value=[{"id": "t1", "title": "test.iso"}])
@@ -261,7 +261,7 @@ def test_cli_download_commands() -> None:
 
 def test_cli_vm_lifecycle() -> None:
     """Проверяет команды управления виртуальными машинами и образами VMM."""
-    with patch("syno_cli.commands.vm_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
         inst.vmm.list_guests = AsyncMock(return_value=[{"guest_name": "srv1"}])
         inst.vmm.list_images = AsyncMock(return_value=[{"image_name": "deb12.iso"}])
@@ -302,7 +302,7 @@ def test_cli_vm_lifecycle() -> None:
 def test_cli_storage_disks() -> None:
     """Проверяет команду syno storage."""
     mock_storage = {"disks": [{"name": "Drive 1", "temp": 35}]}
-    with patch("syno_cli.commands.system_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
         inst.core.get_storage_info = AsyncMock(return_value=mock_storage)
 
@@ -335,7 +335,7 @@ def test_cli_docker_inspect_json() -> None:
         },
     }
 
-    with patch("syno_cli.commands.docker_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.docker.inspect_container = AsyncMock(return_value=mock_inspect_data)
 

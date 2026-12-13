@@ -12,9 +12,9 @@ from syno_cli.client.core import SynoCoreClient
 from syno_cli.client.download_station import SynoDownloadStationClient
 from syno_cli.client.file_station import SynoFileStationClient
 from syno_cli.client.logs import SynoLogsClient
-from syno_cli.config import SynoSettings
 from syno_cli.constants import DSM_ERR_API_NOT_EXISTS
 from syno_cli.exceptions import DsmApiError
+from tests.dsm import mock_settings, request_params
 
 # ---------------------------------------------------------------------------
 # 1. BaseSynoClient: logout, текстовый stream_download и авто-reauth
@@ -29,16 +29,19 @@ async def test_base_client_logout_clears_session(tmp_path: Path) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal logout_called
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
         if api == "SYNO.API.Auth" and method == "login":
             return httpx.Response(200, json={"success": True, "data": {"sid": "active_sid"}})
         if api == "SYNO.API.Auth" and method == "logout":
+            assert request.method == "POST"
+            assert not request.url.query
+            assert request_params(request)["_sid"] == "active_sid"
             logout_called = True
             return httpx.Response(200, json={"success": True})
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=session_file)
+    cfg = mock_settings(session_file)
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     try:
         await base.login()
@@ -60,8 +63,8 @@ async def test_stream_download_plain_text_success(tmp_path: Path) -> None:
     text_payload = "Line 1: system log text\nLine 2: regular status"
 
     def handler(request: httpx.Request) -> httpx.Response:
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": "stream_sid"}})
         if api == "SYNO.FileStation.Download" and method == "download":
@@ -72,7 +75,7 @@ async def test_stream_download_plain_text_success(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     try:
         res = await base.stream_download(
@@ -95,8 +98,8 @@ async def test_stream_download_reauth_on_session_expired(tmp_path: Path) -> None
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal download_attempts
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": f"sid_{download_attempts}"}})
@@ -117,7 +120,7 @@ async def test_stream_download_reauth_on_session_expired(tmp_path: Path) -> None
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     try:
         res = await base.stream_download(
@@ -167,7 +170,7 @@ async def test_core_client_power_and_storage(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     core = SynoCoreClient(base)
     try:
@@ -219,7 +222,7 @@ async def test_file_station_copy_move_and_sharing(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
     try:
@@ -249,8 +252,8 @@ async def test_file_station_upload_from_memory_stream(tmp_path: Path) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal uploaded_content
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": "fs_sid"}})
@@ -260,7 +263,7 @@ async def test_file_station_upload_from_memory_stream(tmp_path: Path) -> None:
             return httpx.Response(200, json={"success": True, "data": {"file": "in_memory.bin"}})
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
     try:
@@ -285,8 +288,8 @@ async def test_file_station_upload_from_memory_stream(tmp_path: Path) -> None:
 async def test_download_station_statistic_fallback_calculation(tmp_path: Path) -> None:
     """Проверяет фолбэк расчета скоростей через list_tasks при ошибке Statistic (код 102)."""
     def handler(request: httpx.Request) -> httpx.Response:
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": "ds_sid"}})
@@ -311,7 +314,7 @@ async def test_download_station_statistic_fallback_calculation(tmp_path: Path) -
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     ds = SynoDownloadStationClient(base)
     try:
@@ -326,7 +329,7 @@ async def test_download_station_statistic_fallback_calculation(tmp_path: Path) -
 async def test_download_station_not_installed_raises(tmp_path: Path) -> None:
     """Проверяет выброс ошибки 102, если пакет Download Station отсутствует в api_map."""
     def handler(request: httpx.Request) -> httpx.Response:
-        api = request.url.params.get("api")
+        api = request_params(request).get("api")
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": "ds_sid"}})
         if api == "SYNO.API.Info":
@@ -337,7 +340,7 @@ async def test_download_station_not_installed_raises(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     ds = SynoDownloadStationClient(base)
     try:
@@ -363,8 +366,8 @@ async def test_logs_client_fallback_to_setting_log(tmp_path: Path) -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal primary_failed, secondary_succeeded
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": "log_sid"}})
@@ -388,7 +391,7 @@ async def test_logs_client_fallback_to_setting_log(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     logs_client = SynoLogsClient(base)
     try:

@@ -4,14 +4,17 @@ from pathlib import Path
 
 import typer
 
-from syno_cli.commands.common import console
-from syno_cli.config import USER_CACHE_DIR, USER_CONFIG_DIR, USER_CONFIG_FILE, settings
+from syno_cli.commands.common import console, local_command
+from syno_cli.config import USER_CACHE_DIR, USER_CONFIG_DIR, USER_CONFIG_FILE, SynoSettings
+from syno_cli.config_file import create_config_file
+from syno_cli.constants import DEFAULT_HTTPS_PORT
 from syno_cli.credential_storage import (
     clear_stored_credentials,
     get_credentials,
     save_credentials_to_file,
     save_credentials_to_keyring,
 )
+from syno_cli.exceptions import ConfigurationError
 from syno_cli.session_storage import get_session_storage
 
 auth_app = typer.Typer(
@@ -20,9 +23,10 @@ auth_app = typer.Typer(
 
 
 @auth_app.command("store")
+@local_command
 def auth_store(
     username: str = typer.Option(
-        "admin", "--user", "-u", prompt="Логин пользователя DSM", help="Имя пользователя DSM"
+        ..., "--user", "-u", prompt="Логин пользователя DSM", help="Имя пользователя DSM"
     ),
     password: str = typer.Option(
         ...,
@@ -48,6 +52,10 @@ def auth_store(
         backend: Целевой бэкенд хранения (`'file'` или `'keyring'`).
     """
     target = backend.strip().lower()
+    if not username.strip() or not password:
+        raise ConfigurationError("Укажите имя пользователя и непустой пароль.")
+    if target not in {"file", "keyring"}:
+        raise ConfigurationError("Выберите хранилище file или keyring.")
     if target == "keyring":
         save_credentials_to_keyring(username, password)
         console.print(
@@ -55,6 +63,7 @@ def auth_store(
         )
         return
 
+    settings = SynoSettings()
     cred_path = Path(settings.credentials_file)
     save_credentials_to_file(username, password, cred_path)
     console.print(
@@ -63,8 +72,10 @@ def auth_store(
 
 
 @auth_app.command("clear")
+@local_command
 def auth_clear() -> None:
     """Удалить все сохраненные пароли и очистить зашифрованный кэш сессии."""
+    settings = SynoSettings()
     cred_path = Path(settings.credentials_file)
     clear_stored_credentials(cred_path)
 
@@ -78,14 +89,15 @@ def auth_clear() -> None:
 
 
 @auth_app.command("status")
+@local_command
 def auth_status() -> None:
     """Отобразить пользовательские пути platformdirs и статус зашифрованных данных."""
+    settings = SynoSettings()
     cred_path = Path(settings.credentials_file)
     session_path = Path(settings.session_file)
     has_creds = get_credentials(settings.session_backend, cred_path) is not None
 
-    console.print(f"[bold cyan]Адрес NAS:[/bold cyan]            {settings.base_url}")
-    console.print(f"[bold cyan]Пользователь:[/bold cyan]         {settings.user}")
+    console.print(f"[bold cyan]Адрес NAS:[/bold cyan]            {settings.base_url or 'не задан'}")
     console.print(f"[bold cyan]Бэкенд безопасности:[/bold cyan]  {settings.session_backend}")
     console.print(f"[bold cyan]Папка конфигурации:[/bold cyan]   {USER_CONFIG_DIR}")
     console.print(
@@ -100,5 +112,20 @@ def auth_status() -> None:
     )
     console.print(
         f"[bold cyan]Пароль в хранилище:[/bold cyan]   "
-        f"{'🟢 Загружен из защищенного хранилища' if has_creds else '⚪ Используется .env / дефолт'}"
+        f"{'🟢 Загружен из защищенного хранилища' if has_creds else '⚪ Нет сохранённых данных'}"
     )
+
+
+@local_command
+def initialize(
+    host: str = typer.Option(..., "--host", prompt="DNS-имя или IP-адрес NAS"),
+    port: int = typer.Option(DEFAULT_HTTPS_PORT, "--port", prompt="Порт HTTPS", min=1, max=65535),
+) -> None:
+    """Создать настройки подключения HTTPS без пароля.
+
+    Args:
+        host: Имя сервера или IP-адрес.
+        port: Порт DSM для подключения по HTTPS.
+    """
+    create_config_file(USER_CONFIG_FILE, host, port)
+    console.print("Создан config.env. Для сохранения учётных данных выполните syno_cli auth store.")

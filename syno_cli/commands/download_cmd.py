@@ -5,7 +5,7 @@ from typing import Optional
 import typer
 
 from syno_cli.commands.common import CommandResult, cli_command, console
-from syno_cli.facade import SynoDSM
+from syno_cli.commands.connection import create_client
 from syno_cli.views.tables import render_downloads
 
 download_app = typer.Typer(help="Мониторинг и управление закачками (Download Station).")
@@ -25,7 +25,7 @@ async def download_list(
         CommandResult: Задачи со статистикой и функция отрисовки.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         stats = await nas.downloads.get_statistic()
         tasks = await nas.downloads.list_tasks()
         return {"tasks": tasks, "stats": stats}, lambda d: render_downloads(d["tasks"], d["stats"])
@@ -49,7 +49,7 @@ async def download_add(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         res = await nas.downloads.add_task(uri, destination=dest)
         return (
             res,
@@ -77,7 +77,7 @@ async def download_delete(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         res = await nas.downloads.delete_task(task_id, force_complete=force)
         return (
             res,
@@ -101,7 +101,7 @@ async def download_pause(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         res = await nas.downloads.pause_task(task_id)
         return (
             res,
@@ -127,7 +127,7 @@ async def download_resume(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         res = await nas.downloads.resume_task(task_id)
         return (
             res,

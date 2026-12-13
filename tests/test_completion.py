@@ -74,7 +74,7 @@ def test_complete_remote_path_success() -> None:
         {"name": "music", "isdir": True},
     ]
 
-    with patch("syno_cli.commands.completion.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.files.list_dir = AsyncMock(return_value=mock_files)
 
@@ -101,7 +101,7 @@ def test_complete_remote_path_case_insensitive() -> None:
         {"name": "public", "isdir": True},
     ]
 
-    with patch("syno_cli.commands.completion.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.files.list_dir = AsyncMock(return_value=mock_files)
 
@@ -118,7 +118,7 @@ def test_complete_remote_path_case_insensitive() -> None:
 
 def test_complete_remote_path_network_or_api_error_returns_empty_list() -> None:
     """Проверяет возврат пустого списка [] при сбоях сети/API без выброса исключения."""
-    with patch("syno_cli.commands.completion.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.files.list_dir = AsyncMock(side_effect=OSError("Network unreachable"))
 
@@ -144,7 +144,7 @@ def test_complete_container_names_success() -> None:
         {"name": "/redis-cache", "status": "running"},
     ]
 
-    with patch("syno_cli.commands.completion.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.docker.list_containers = AsyncMock(return_value=mock_containers)
 
@@ -159,7 +159,7 @@ def test_complete_container_names_success() -> None:
 
 def test_complete_container_names_error_fallback() -> None:
     """Проверяет возврат пустого списка при сбое API без падения шелла."""
-    with patch("syno_cli.commands.completion.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.docker.list_containers = AsyncMock(side_effect=OSError("NAS connection error"))
 

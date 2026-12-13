@@ -59,7 +59,7 @@ def load_credentials_from_file(file_path: Path) -> Optional[tuple[str, str]]:
         if isinstance(parsed, dict):
             return str(parsed.get("user", "")), str(parsed.get("password", ""))
     except Exception as exc:
-        logger.debug("Не удалось расшифровать файл учетных данных %s: %s", file_path, exc)
+        logger.debug("Не удалось расшифровать файл учетных данных (%s)", type(exc).__name__)
     return None
 
 
@@ -88,7 +88,7 @@ def load_credentials_from_keyring() -> Optional[tuple[str, str]]:
         if isinstance(parsed, dict):
             return str(parsed.get("user", "")), str(parsed.get("password", ""))
     except Exception as exc:
-        logger.debug("Ошибка чтения учетных данных из keyring: %s", exc)
+        logger.debug("Ошибка чтения учетных данных из keyring (%s)", type(exc).__name__)
     return None
 
 
@@ -130,6 +130,6 @@ def get_credentials(backend: str, file_path: Path) -> Optional[tuple[str, str]]:
             if creds and creds[1]:
                 return creds
         except Exception as exc:
-            logger.debug("Сбой keyring в режиме auto, переключение на файл: %s", exc)
+            logger.debug("Сбой keyring в режиме auto, переключение на файл (%s)", type(exc).__name__)
 
     return load_credentials_from_file(file_path)

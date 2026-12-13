@@ -1,20 +1,22 @@
 """Базовый асинхронный HTTP-клиент для взаимодействия с Synology DSM Web API."""
 
 import json
+import logging
 import ssl
 from pathlib import Path
 from typing import Any, Callable, Optional, cast
 
 import httpx
+from pydantic import ValidationError
 
+from syno_cli.client.auth import AUTH_API, CachedSession, parse_login
+from syno_cli.client.tls import create_ssl_context
 from syno_cli.config import DEFAULT_SESSION_FILE, SynoSettings
-from syno_cli.config import settings as default_settings
 from syno_cli.constants import (
     AUTH_ERROR_CODES,
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_TIMEOUT_SEC,
     DOWNLOAD_CHUNK_SIZE,
-    DSM_ERR_BAD_CREDENTIALS,
     DSM_ERR_INVALID_SESSION,
     DSM_ERR_UNKNOWN,
     KEEPALIVE_EXPIRY_SEC,
@@ -25,21 +27,7 @@ from syno_cli.constants import (
 from syno_cli.exceptions import DsmApiError, DsmAuthError
 from syno_cli.session_storage import BaseSessionStorage, get_session_storage
 
-
-def _create_ssl_context() -> ssl.SSLContext:
-    """Создает SSL-контекст для работы с самоподписанными сертификатами Synology DSM.
-
-    Отключает проверку совпадения имени хоста и устаревшие протоколы SSLv2/SSLv3.
-
-    Returns:
-        ssl.SSLContext: Настроенный SSL-контекст.
-    """
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    ctx.options |= getattr(ssl, "OP_NO_SSLv2", 0)
-    ctx.options |= getattr(ssl, "OP_NO_SSLv3", 0)
-    return ctx
+logger = logging.getLogger(__name__)
 
 
 class BaseSynoClient:
@@ -57,66 +45,88 @@ class BaseSynoClient:
         config: Optional[SynoSettings] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         session_backend: Optional[str] = None,
+        *,
+        is_insecure: bool = False,
     ) -> None:
         """Инициализирует базовый клиент Synology и загружает зашифрованную сессию.
 
         Args:
             config: Объект настроек подключения.
             transport: Кастомный транспорт (для модульных тестов с `httpx.MockTransport`).
+            is_insecure: Отключить проверку сертификата только для этого клиента.
             session_backend: Принудительный выбор бэкенда (`'file'`, `'keyring'`, `'auto'`).
         """
-        self.config = config or default_settings
+        self.config = (config or SynoSettings()).model_copy()
+        self.config.load_secured_credentials()
+        self.config.require_connection()
+        verify_ssl = create_ssl_context(
+            is_secure=self.config.secure, ca_cert=self.config.ca_cert, is_insecure=is_insecure
+        )
+        self._session_scope = (
+            self.config.base_url,
+            self.config.user,
+            is_insecure,
+            str(self.config.ca_cert or ""),
+        )
         self.sid: Optional[str] = None
         self.api_map: dict[str, dict[str, Any]] = {}
-        self._transport = transport
 
-        # Если в тестах передан кастомный путь session_file, используем файловый бэкенд
+        self.storage = self._session_storage(session_backend)
+        self.client = self._http_client(transport, verify_ssl)
+        self._load_session()
+
+    def _session_storage(self, session_backend: str | None) -> BaseSessionStorage:
         custom_file_override = self.config.session_file != DEFAULT_SESSION_FILE
         effective_backend = (
             session_backend
             if session_backend is not None
             else ("file" if custom_file_override else self.config.session_backend)
         )
-        self.storage: BaseSessionStorage = get_session_storage(
+        return get_session_storage(
             backend=effective_backend,
             file_path=Path(self.config.session_file),
         )
 
-        verify_ssl: Any = _create_ssl_context() if self.config.secure else False
+    def _http_client(
+        self, transport: httpx.AsyncBaseTransport | None, context: ssl.SSLContext
+    ) -> httpx.AsyncClient:
         limits = httpx.Limits(
             max_keepalive_connections=MAX_KEEPALIVE_CONNECTIONS,
             keepalive_expiry=KEEPALIVE_EXPIRY_SEC,
         )
-        self.client = httpx.AsyncClient(
+        return httpx.AsyncClient(
             base_url=self.config.base_url,
-            verify=verify_ssl,
+            verify=context,
             timeout=httpx.Timeout(DEFAULT_TIMEOUT_SEC, connect=DEFAULT_CONNECT_TIMEOUT_SEC),
             limits=limits,
             headers={"Connection": "close"},
             transport=transport,
-            follow_redirects=True,
+            follow_redirects=False,
         )
-        self._load_session()
 
     def _load_session(self) -> None:
         """Загружает и расшифровывает сохраненный токен `sid` и карту API из хранилища."""
         try:
             data = self.storage.load()
-            if not data:
+            if data.get("scope") != list(self._session_scope):
                 return
-            self.sid = data.get("sid")
-            api_map_raw = data.get("api_map", {})
-            self.api_map = api_map_raw if isinstance(api_map_raw, dict) else {}
-        except Exception:
-            self.sid = None
-            self.api_map = {}
+            session = CachedSession.model_validate(data)
+        except (ValidationError, OSError):
+            logger.debug("Не удалось восстановить сессию DSM, потребуется повторный вход.")
+            return
+        self.sid = session.sid
+        self.api_map = session.api_map
 
     def _save_session(self) -> None:
         """Шифрует и сохраняет текущий токен `sid` и карту API в хранилище."""
+        if not self.sid:
+            return
         try:
-            self.storage.save({"sid": self.sid, "api_map": self.api_map})
+            self.storage.save(
+                {"sid": self.sid, "api_map": self.api_map, "scope": list(self._session_scope)}
+            )
         except Exception:
-            pass
+            logger.warning("Не удалось обновить кэш сессии DSM.")
 
     def clear_session(self) -> None:
         """Очищает токен сессии в памяти и удаляет зашифрованный кэш."""
@@ -124,18 +134,21 @@ class BaseSynoClient:
         try:
             self.storage.clear()
         except Exception:
-            pass
+            logger.warning("Не удалось обновить кэш сессии DSM.")
 
     async def ensure_authenticated(self) -> None:
         """Гарантирует наличие активной сессии `sid` и загруженной карты `api_map`."""
         if not self.sid:
             await self.login()
             return
+        await self._ensure_api_map()
+
+    async def _ensure_api_map(self) -> None:
         if not self.api_map:
             try:
                 await self.discover_apis()
-            except Exception:
-                pass
+            except (httpx.HTTPError, DsmApiError, OSError, ValueError):
+                logger.debug("Карта API недоступна, используются стандартные пути DSM.")
 
     async def discover_apis(self) -> dict[str, dict[str, Any]]:
         """Запрашивает карту поддерживаемых API и их CGI-путей через `SYNO.API.Info`.
@@ -178,18 +191,14 @@ class BaseSynoClient:
         Raises:
             DsmAuthError: Если логин, пароль или OTP-код неверны.
         """
-        if not self.api_map:
-            try:
-                await self.discover_apis()
-            except Exception:
-                pass
+        await self._ensure_api_map()
 
-        auth_cgi, auth_ver = self.resolve_endpoint("SYNO.API.Auth", default_version=6)
-        if auth_cgi == "/webapi/entry.cgi" and "SYNO.API.Auth" not in self.api_map:
+        auth_cgi, auth_ver = self.resolve_endpoint(AUTH_API, default_version=6)
+        if auth_cgi == "/webapi/entry.cgi" and AUTH_API not in self.api_map:
             auth_cgi = "/webapi/auth.cgi"
 
-        params: dict[str, Any] = {
-            "api": "SYNO.API.Auth",
+        params = {
+            "api": AUTH_API,
             "version": str(auth_ver),
             "method": "login",
             "account": self.config.user,
@@ -201,16 +210,13 @@ class BaseSynoClient:
         if effective_otp:
             params["otp_code"] = effective_otp
 
-        resp = await self.client.get(auth_cgi, params=params)
+        resp = await self.client.post(auth_cgi, data=params)
         resp.raise_for_status()
-        body = resp.json()
-
-        if not body.get("success"):
-            code = int(body.get("error", {}).get("code", DSM_ERR_BAD_CREDENTIALS))
+        try:
+            self.sid = parse_login(resp.content)
+        except DsmAuthError:
             self.clear_session()
-            raise DsmAuthError(code=code, api_name="SYNO.API.Auth")
-
-        self.sid = str(body["data"]["sid"])
+            raise
         self._save_session()
         return self.sid
 
@@ -219,16 +225,18 @@ class BaseSynoClient:
         if not self.sid:
             return
         try:
-            await self.client.get(
+            response = await self.client.post(
                 "/webapi/auth.cgi",
-                params={
-                    "api": "SYNO.API.Auth",
+                headers=self._auth_headers(),
+                data={
+                    "api": AUTH_API,
                     "version": "6",
                     "method": "logout",
                     "session": SESSION_NAME,
                     "_sid": self.sid,
                 },
             )
+            response.raise_for_status()
         finally:
             self.clear_session()
 
@@ -321,9 +329,9 @@ class BaseSynoClient:
                     "api": api_name,
                     "version": str(use_version),
                     "method": method,
-                    "_sid": str(self.sid),
                 }
                 form_data = {k: str(v) for k, v in (params or {}).items() if v is not None}
+                form_data["_sid"] = str(self.sid)
                 resp = await self.client.post(
                     cgi_path,
                     params=query_params,
@@ -351,7 +359,6 @@ class BaseSynoClient:
                     "api": api_name,
                     "version": str(use_version),
                     "method": method,
-                    "_sid": self.sid,
                     **self._serialize_params(params),
                 }
                 resp = await self.client.get(
@@ -360,7 +367,7 @@ class BaseSynoClient:
                     headers=headers,
                     timeout=timeout or self.client.timeout,
                 )
-        except OSError as exc:
+        except OSError:
             if retry_auth:
                 self.clear_session()
                 await self.login()
@@ -377,8 +384,8 @@ class BaseSynoClient:
             raise DsmApiError(
                 code=DSM_ERR_INVALID_SESSION,
                 api_name=api_name,
-                details=f"Сервер NAS разорвал соединение ({exc})",
-            ) from exc
+                details="Сервер NAS разорвал соединение",
+            ) from None
 
         resp.raise_for_status()
         body = resp.json()
@@ -438,7 +445,6 @@ class BaseSynoClient:
             "api": api_name,
             "version": str(ver),
             "method": method,
-            "_sid": str(self.sid),
             **params,
         }
 

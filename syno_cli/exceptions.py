@@ -51,3 +51,11 @@ class DsmAuthError(DsmApiError):
 
 class DsmTaskNotFoundError(DsmApiError):
     """Исключение при отсутствии запрашиваемой задачи, контейнера или ВМ."""
+
+
+class ConfigurationError(ValueError):
+    """Настройки подключения неполны или несовместимы друг с другом."""
+
+
+class ComposeFileNotFoundError(FileNotFoundError):
+    """Файл проекта Compose отсутствует на локальном компьютере."""

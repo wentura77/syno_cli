@@ -1,6 +1,7 @@
 """Модульные тесты сервисного фасада SynoDSM и управления жизненным циклом сессии."""
 
 from pathlib import Path
+from secrets import token_urlsafe
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from syno_cli.client.logs import SynoLogsClient
 from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.config import SynoSettings
 from syno_cli.facade import SynoDSM
+from tests.dsm import request_params
 
 
 @pytest.mark.asyncio
@@ -21,8 +23,8 @@ async def test_syno_dsm_context_manager_lifecycle(tmp_path: Path) -> None:
     session_file = tmp_path / ".syno_session.json"
 
     def mock_handler(request: httpx.Request) -> httpx.Response:
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth" and method == "login":
             return httpx.Response(
@@ -142,6 +144,8 @@ async def test_syno_dsm_network_timeout(tmp_path: Path) -> None:
     with pytest.raises(httpx.TimeoutException):
         async with SynoDSM(
             host="timeout-nas.local",
+            user="test",
+            password=token_urlsafe(),
             session_file=session_file,
             session_backend="file",
             transport=transport,
@@ -165,6 +169,8 @@ async def test_syno_dsm_connection_error(tmp_path: Path) -> None:
     with pytest.raises(httpx.RequestError) as exc_info:
         async with SynoDSM(
             host="unreachable-nas.local",
+            user="test",
+            password=token_urlsafe(),
             session_file=session_file,
             session_backend="file",
             transport=transport,
@@ -186,8 +192,8 @@ async def test_syno_dsm_socket_os_error_and_reauth_failure(tmp_path: Path) -> No
 
     def socket_break_handler(request: httpx.Request) -> httpx.Response:
         nonlocal login_count
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth" and method == "login":
             login_count += 1
@@ -201,6 +207,8 @@ async def test_syno_dsm_socket_os_error_and_reauth_failure(tmp_path: Path) -> No
     with pytest.raises(DsmApiError) as exc_info:
         async with SynoDSM(
             host="broken-pipe-nas.local",
+            user="test",
+            password=token_urlsafe(),
             session_file=session_file,
             session_backend="file",
             transport=transport,
@@ -209,5 +217,5 @@ async def test_syno_dsm_socket_os_error_and_reauth_failure(tmp_path: Path) -> No
 
     # Проверяем, что была попытка повторного входа, сформирован код ошибки 119 и сессия очищена
     assert exc_info.value.code == DSM_ERR_INVALID_SESSION
-    assert "раззорвал соединение" in str(exc_info.value).lower() or "connection reset" in str(exc_info.value).lower()
+    assert "разорвал соединение" in str(exc_info.value).lower()
     assert nas.base.client.is_closed

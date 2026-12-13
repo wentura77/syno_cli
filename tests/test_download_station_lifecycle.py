@@ -8,7 +8,7 @@ import pytest
 
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.client.download_station import SynoDownloadStationClient
-from syno_cli.config import SynoSettings
+from tests.dsm import mock_settings
 
 
 def _parse_request_params(request: httpx.Request) -> dict[str, str]:
@@ -77,7 +77,7 @@ async def test_download_station_batch_pause_and_resume(tmp_path: Path) -> None:
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     ds = SynoDownloadStationClient(base)
 
@@ -132,7 +132,7 @@ async def test_download_station_delete_partial_errors(tmp_path: Path) -> None:
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     ds = SynoDownloadStationClient(base)
 
@@ -190,7 +190,7 @@ async def test_download_station_get_statistic_direct_api(tmp_path: Path) -> None
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     ds = SynoDownloadStationClient(base)
 
@@ -262,7 +262,7 @@ async def test_download_station_get_statistic_fallback_aggregation(tmp_path: Pat
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     ds = SynoDownloadStationClient(base)
 

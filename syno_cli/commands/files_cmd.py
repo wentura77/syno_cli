@@ -15,7 +15,7 @@ from rich.progress import (
 
 from syno_cli.commands.common import CommandResult, cli_command, console
 from syno_cli.commands.completion import complete_remote_path
-from syno_cli.facade import SynoDSM
+from syno_cli.commands.connection import create_client
 from syno_cli.views.tables import render_files
 
 files_app = typer.Typer(help="Управление файлами и папками на хранилище (File Station).")
@@ -74,7 +74,7 @@ async def files_ls(
         CommandResult: Список элементов и функция отрисовки.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         items = await nas.files.list_dir(path)
         return items, lambda d: render_files(d, path, sort_by=sort, reverse=reverse)
 
@@ -101,7 +101,7 @@ async def files_mkdir(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         res = await nas.files.mkdir(parent_path, name)
         return (
             res,
@@ -161,7 +161,7 @@ async def files_upload(
         cb = _on_chunk
 
     try:
-        async with SynoDSM() as nas:
+        async with create_client() as nas:
             res = await nas.files.upload_file(
                 local_path=resolved_local,
                 dest_folder_path=remote_dir,
@@ -222,7 +222,7 @@ async def files_download(
         cb = _on_progress
 
     try:
-        async with SynoDSM() as nas:
+        async with create_client() as nas:
             saved_path = await nas.files.download_file(
                 remote_path=remote_path,
                 local_dest_path=dest,
@@ -260,7 +260,7 @@ async def files_rm(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         res = await nas.files.delete_path(remote_path)
         return (
             res,

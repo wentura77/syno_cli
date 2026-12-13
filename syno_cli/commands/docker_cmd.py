@@ -7,8 +7,9 @@ import typer
 
 from syno_cli.commands.common import CommandResult, cli_command, console
 from syno_cli.commands.completion import complete_container_names
+from syno_cli.commands.connection import create_client
 from syno_cli.constants import DEFAULT_DOCKER_LOG_TAIL
-from syno_cli.facade import SynoDSM
+from syno_cli.exceptions import ComposeFileNotFoundError
 from syno_cli.views.tables import (
     render_docker_containers,
     render_docker_images,
@@ -35,7 +36,7 @@ async def docker_ps(
         CommandResult: Список контейнеров и функция отрисовки.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         containers = await nas.docker.list_containers()
         return containers, render_docker_containers
 
@@ -56,7 +57,7 @@ async def docker_stats(
         CommandResult: Список метрик и функция отрисовки.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         stats = await nas.docker.get_container_stats(name)
         return stats, render_docker_stats
 
@@ -81,7 +82,7 @@ async def docker_logs(
         CommandResult: Строки лога и функция отрисовки.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         logs = await nas.docker.get_container_logs(name=name, tail=lines)
         return logs, render_docker_logs
 
@@ -100,7 +101,7 @@ async def docker_images(
         CommandResult: Список образов и функция отрисовки.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         images = await nas.docker.list_images()
         return images, render_docker_images
 
@@ -122,7 +123,7 @@ async def docker_pull(
     """
     _ = json_output
     repo, tag = (image.split(":", 1) + ["latest"])[:2] if ":" in image else (image, "latest")
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.pull_image(repo, tag)
         return (
             result,
@@ -156,7 +157,7 @@ async def docker_run(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.create_container(
             name=name,
             image=image,
@@ -189,7 +190,7 @@ async def docker_start(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.start_container(name)
         return (
             result,
@@ -213,7 +214,7 @@ async def docker_stop(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.stop_container(name)
         return (
             result,
@@ -237,7 +238,7 @@ async def docker_restart(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.restart_container(name)
         return (
             result,
@@ -265,7 +266,7 @@ async def docker_rm(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.delete_container(name, force=force)
         return (
             result,
@@ -281,7 +282,7 @@ async def docker_inspect(
 ) -> CommandResult:
     """Отобразить детальные параметры конфигурации контейнера (эквивалент docker inspect)."""
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         data = await nas.docker.inspect_container(name)
         return data, render_docker_inspect
 
@@ -303,7 +304,7 @@ async def compose_list(
         CommandResult: Список проектов и функция отрисовки.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         projects = await nas.docker.list_projects()
         return projects, render_docker_projects
 
@@ -335,7 +336,7 @@ async def compose_up(
     _ = json_output
     resolved_compose = file_path.expanduser()
     if not resolved_compose.is_file():
-        raise FileNotFoundError(f"Файл compose не найден: {file_path}")
+        raise ComposeFileNotFoundError("Файл compose не найден.")
 
     compose_text = resolved_compose.read_text(encoding="utf-8")
     env_text = (
@@ -344,7 +345,7 @@ async def compose_up(
         else None
     )
 
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.build_or_start_project(
             name=name,
             compose_content=compose_text,
@@ -375,7 +376,7 @@ async def compose_down(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.stop_project(name)
         return (
             result,
@@ -401,7 +402,7 @@ async def compose_restart(
         CommandResult: Ответ DSM и колбэк подтверждения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.docker.restart_project(name)
         return (
             result,
@@ -431,6 +432,6 @@ async def compose_logs(
         CommandResult: Список строк лога и функция отрисовки.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         logs = await nas.docker.get_project_logs(name=name, tail=lines)
         return logs, render_docker_logs

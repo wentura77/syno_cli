@@ -5,12 +5,12 @@ from typing import Optional
 import typer
 
 from syno_cli.commands.common import CommandResult, cli_command, console
+from syno_cli.commands.connection import create_client
 from syno_cli.constants import (
     DEFAULT_VMM_CPU_WEIGHT,
     DEFAULT_VMM_DISK_GB,
     DEFAULT_VMM_RAM_MB,
 )
-from syno_cli.facade import SynoDSM
 from syno_cli.views.tables import render_vmm_guests, render_vmm_images
 
 vm_app = typer.Typer(help="Управление виртуальными машинами, ISO-образами и снимками VMM.")
@@ -30,7 +30,7 @@ async def vm_list(
         CommandResult: Кортеж из списка виртуальных машин и функции рендеринга таблицы.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         guests = await nas.vmm.list_guests()
         return guests, render_vmm_guests
 
@@ -49,7 +49,7 @@ async def vm_images(
         CommandResult: Кортеж из списка образов и функции рендеринга таблицы.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         images = await nas.vmm.list_images()
         return images, render_vmm_images
 
@@ -78,7 +78,7 @@ async def vm_image_import(
         CommandResult: Кортеж из ответа DSM и колбэка подтверждения создания.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.vmm.import_image(
             image_name=name,
             ds_file_path=path,
@@ -155,7 +155,7 @@ async def vm_create(
         CommandResult: Кортеж из словаря ответа DSM и колбэка форматированного вывода.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.vmm.create_guest(
             name=name,
             vcpu_num=cpu,
@@ -199,7 +199,7 @@ async def vm_start(
         CommandResult: Результат операции и функция вывода сообщения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.vmm.guest_power_action(name, "poweron")
         return (
             result,
@@ -230,7 +230,7 @@ async def vm_stop(
     """
     _ = json_output
     action = "poweroff" if force else "shutdown"
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.vmm.guest_power_action(name, action)
         return (
             result,
@@ -256,7 +256,7 @@ async def vm_restart(
         CommandResult: Результат операции и функция вывода сообщения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.vmm.guest_power_action(name, "restart")
         return (
             result,
@@ -284,7 +284,7 @@ async def vm_snapshot(
         CommandResult: Результат операции и функция вывода сообщения.
     """
     _ = json_output
-    async with SynoDSM() as nas:
+    async with create_client() as nas:
         result = await nas.vmm.create_snapshot(name, description=desc)
         return (
             result,

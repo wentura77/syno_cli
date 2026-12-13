@@ -4,14 +4,20 @@ import asyncio
 import json
 import sys
 from functools import wraps
-from typing import Any, Callable, Coroutine, Optional, TypeAlias, TypeVar
+from typing import Any, Callable, Coroutine, Optional, ParamSpec, TypeAlias, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
 from rich.console import Console
 
 from syno_cli.constants import ExitCode
-from syno_cli.exceptions import DsmApiError, DsmAuthError
+from syno_cli.exceptions import (
+    DSM_ERROR_CODES,
+    ComposeFileNotFoundError,
+    ConfigurationError,
+    DsmApiError,
+    DsmAuthError,
+)
 
 console = Console(stderr=False)
 error_console = Console(stderr=True)
@@ -52,6 +58,20 @@ def emit_output(
         console.print(data)
 
 
+def _network_message(exc: httpx.HTTPError | OSError) -> str:
+    if isinstance(exc, ComposeFileNotFoundError):
+        return "Файл compose не найден."
+    if isinstance(exc, FileNotFoundError):
+        return "Локальный файл не найден."
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"Сервер DSM вернул HTTP {exc.response.status_code}."
+    if isinstance(exc, httpx.TimeoutException):
+        return "Истекло время ожидания ответа NAS."
+    if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+        return "Ошибка проверки сертификата TLS. Проверьте имя NAS и укажите CA через --ca-cert."
+    return "Ошибка соединения с NAS или доступа к файлу."
+
+
 def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
     """Форматирует перехваченное исключение в stderr и возвращает код выхода процесса.
 
@@ -62,31 +82,32 @@ def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
     Returns:
         int: Код завершения процесса из `ExitCode`.
     """
-    if isinstance(exc, DsmAuthError):
-        err_payload: dict[str, Any] = {"error": "AuthError", "code": exc.code, "detail": str(exc)}
-        rich_msg = f"[bold red]✗ Ошибка аутентификации DSM ({exc.code}):[/bold red] {exc}"
-        exit_code = int(ExitCode.AUTH_ERROR)
-    elif isinstance(exc, DsmApiError):
-        err_payload = {"error": "DsmApiError", "code": exc.code, "detail": str(exc)}
-        rich_msg = f"[bold red]✗ Ошибка Synology Web API ({exc.code}):[/bold red] {exc}"
-        exit_code = int(ExitCode.API_ERROR)
-    elif isinstance(exc, ValidationError):
-        err_payload = {"error": "ValidationError", "errors": exc.errors()}
-        rich_msg = f"[bold red]✗ Ошибка схемы данных:[/bold red] {exc}"
+    if isinstance(exc, DsmApiError):
+        is_auth_error = isinstance(exc, DsmAuthError)
+        error_type = "AuthError" if is_auth_error else "DsmApiError"
+        detail = DSM_ERROR_CODES.get(exc.code, "Ошибка Synology DSM API")
+        exit_code = int(ExitCode.AUTH_ERROR if is_auth_error else ExitCode.API_ERROR)
+    elif isinstance(exc, ConfigurationError):
+        error_type, detail = "ConfigurationError", str(exc)
         exit_code = int(ExitCode.VALIDATION_ERROR)
-    elif isinstance(exc, (httpx.RequestError, OSError)):
-        err_payload = {"error": "NetworkError", "detail": str(exc)}
-        rich_msg = f"[bold red]✗ Сетевая ошибка соединения с NAS:[/bold red] {exc}"
+    elif isinstance(exc, ValidationError):
+        error_type, detail = "ValidationError", "Ошибка схемы данных."
+        exit_code = int(ExitCode.VALIDATION_ERROR)
+    elif isinstance(exc, (httpx.HTTPError, OSError)):
+        error_type, detail = "NetworkError", _network_message(exc)
         exit_code = int(ExitCode.NETWORK_ERROR)
     else:
-        err_payload = {"error": "UnexpectedError", "detail": str(exc)}
-        rich_msg = f"[bold red]✗ Непредвиденный сбой:[/bold red] {exc}"
+        error_type, detail = "UnexpectedError", "Непредвиденный сбой."
         exit_code = int(ExitCode.UNEXPECTED_ERROR)
 
+    err_payload: dict[str, str | int] = {"error": error_type, "detail": detail}
+    if isinstance(exc, DsmApiError):
+        err_payload["code"] = exc.code
+        detail = f"DSM ({exc.code}): {detail}"
     if json_output:
         sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
     else:
-        error_console.print(rich_msg)
+        error_console.print(detail, style="bold red", markup=False)
     return exit_code
 
 
@@ -128,3 +149,26 @@ def cli_command(
         return wrapper
 
     return decorator
+
+
+_Params = ParamSpec("_Params")
+
+
+def local_command(func: Callable[_Params, None]) -> Callable[_Params, None]:
+    """Защищает локальные команды от вывода содержимого исключений хранилища.
+
+    Args:
+        func: Синхронный обработчик локальной команды.
+
+    Returns:
+        Обработчик с теми же параметрами и общей диагностикой CLI.
+    """
+
+    @wraps(func)
+    def wrapper(*args: _Params.args, **kwargs: _Params.kwargs) -> None:
+        try:
+            func(*args, **kwargs)
+        except Exception as exc:
+            sys.exit(_handle_cli_exception(exc, json_output=False))
+
+    return wrapper

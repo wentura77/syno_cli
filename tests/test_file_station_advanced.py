@@ -9,7 +9,7 @@ import pytest
 
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.client.file_station import SynoFileStationClient
-from syno_cli.config import SynoSettings
+from tests.dsm import mock_settings
 
 
 def _parse_request_params(request: httpx.Request) -> dict[str, str]:
@@ -49,7 +49,7 @@ async def test_file_station_delete_path_json_array(tmp_path: Path) -> None:
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 
@@ -92,7 +92,7 @@ async def test_file_station_copy_or_move_start_json_payload(tmp_path: Path) -> N
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 
@@ -167,7 +167,7 @@ async def test_file_station_wait_copy_move_polling(tmp_path: Path) -> None:
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 
@@ -197,7 +197,7 @@ async def test_file_station_wait_copy_move_timeout(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 
@@ -248,7 +248,7 @@ async def test_file_station_create_sharing_link_full_options(tmp_path: Path) -> 
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 
@@ -298,7 +298,7 @@ async def test_file_station_create_sharing_link_minimal(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 

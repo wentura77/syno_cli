@@ -7,8 +7,8 @@ import pytest
 
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.client.file_station import SynoFileStationClient
-from syno_cli.config import SynoSettings
 from syno_cli.exceptions import DsmApiError
+from tests.dsm import mock_settings, request_params
 
 
 @pytest.mark.asyncio
@@ -25,15 +25,15 @@ async def test_upload_file_streaming_callback(tmp_path: Path) -> None:
         bytes_read += chunk_size
 
     def handler(request: httpx.Request) -> httpx.Response:
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
         if api == "SYNO.API.Auth" and method == "login":
             return httpx.Response(200, json={"success": True, "data": {"sid": "stream_sid"}})
         if api == "SYNO.FileStation.Upload" and method == "upload":
             return httpx.Response(200, json={"success": True, "data": {"file": "uploaded"}})
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 
@@ -58,8 +58,8 @@ async def test_download_file_streams_to_directory(tmp_path: Path) -> None:
     file_content = b"Binary stream content data payload" * 100
 
     def handler(request: httpx.Request) -> httpx.Response:
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
         if api == "SYNO.API.Auth" and method == "login":
             return httpx.Response(200, json={"success": True, "data": {"sid": "stream_sid"}})
         if api == "SYNO.FileStation.Download" and method == "download":
@@ -70,7 +70,7 @@ async def test_download_file_streams_to_directory(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 
@@ -89,7 +89,7 @@ async def test_download_file_server_json_error(tmp_path: Path) -> None:
     target_file = tmp_path / "output.bin"
 
     def handler(request: httpx.Request) -> httpx.Response:
-        api = request.url.params.get("api")
+        api = request_params(request).get("api")
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": "stream_sid"}})
         if api == "SYNO.FileStation.Download":
@@ -100,7 +100,7 @@ async def test_download_file_server_json_error(tmp_path: Path) -> None:
             )
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     fs = SynoFileStationClient(base)
 

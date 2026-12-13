@@ -18,7 +18,7 @@ def test_cli_system_status_json() -> None:
     mock_util = {"cpu": {"user_load": 10, "system_load": 5}, "memory": {"real_usage": 25}}
 
     with (
-        patch("syno_cli.commands.system_cmd.SynoDSM") as mock_dsm,
+        patch("syno_cli.commands.connection.SynoDSM") as mock_dsm,
     ):
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.core.get_system_info = AsyncMock(return_value=mock_info)
@@ -38,7 +38,7 @@ def test_cli_logs_list_json() -> None:
         {"time": "2026-11-09 10:00:00", "level": "warn", "user": "admin", "descr": "Test event"}
     ]
 
-    with patch("syno_cli.commands.logs_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.logs.list_logs = AsyncMock(return_value=mock_logs)
 
@@ -52,7 +52,7 @@ def test_cli_logs_list_json() -> None:
 
 def test_cli_error_dispatcher_auth_error() -> None:
     """Проверяет завершение процесса с кодом 1 при DsmAuthError."""
-    with patch("syno_cli.commands.system_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.core.get_system_info = AsyncMock(
             side_effect=DsmAuthError(code=400, api_name="SYNO.API.Auth")
@@ -65,7 +65,7 @@ def test_cli_error_dispatcher_auth_error() -> None:
 
 def test_cli_error_dispatcher_api_error() -> None:
     """Проверяет завершение процесса с кодом 2 при DsmApiError."""
-    with patch("syno_cli.commands.system_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.core.get_system_info = AsyncMock(
             side_effect=DsmApiError(code=102, api_name="SYNO.Core.System")
@@ -78,7 +78,7 @@ def test_cli_error_dispatcher_api_error() -> None:
 
 def test_cli_error_dispatcher_network_error() -> None:
     """Проверяет завершение процесса с кодом 4 при сетевом сбое (OSError)."""
-    with patch("syno_cli.commands.system_cmd.SynoDSM") as mock_dsm:
+    with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
         instance.core.get_system_info = AsyncMock(side_effect=OSError("Network unreachable"))
 

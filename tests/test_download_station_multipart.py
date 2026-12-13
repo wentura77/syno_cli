@@ -11,7 +11,7 @@ from syno_cli.client.download_station import (
     SynoDownloadStationClient,
     normalize_destination,
 )
-from syno_cli.config import SynoSettings
+from tests.dsm import mock_settings, request_params
 
 # ---------------------------------------------------------------------------
 # 1. Тестирование функции нормализации путей destination
@@ -37,13 +37,13 @@ def test_normalize_destination_cases(raw_destination: str | None, expected: str 
 
 
 # ---------------------------------------------------------------------------
-# 2. Загрузка через DownloadStation2: проверка передачи _sid в URL и Cookie
+# 2. Загрузка через DownloadStation2: проверка передачи _sid в теле и Cookie
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
 async def test_download_station2_multipart_transfers_sid_and_cookie(tmp_path: Path) -> None:
-    """Проверяет отправку _sid в параметрах запроса и заголовке Cookie для обхода ошибки 119."""
+    """Проверяет передачу SID в multipart и Cookie без публикации в URL."""
     torrent_file = tmp_path / "linux_distro.torrent"
     torrent_content = b"d8:announce35:udp://tracker.openbittorrent.com:80e"
     torrent_file.write_bytes(torrent_content)
@@ -55,8 +55,8 @@ async def test_download_station2_multipart_transfers_sid_and_cookie(tmp_path: Pa
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal captured_url_sid, captured_cookie_header, captured_form_destination
 
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth" and method == "login":
             return httpx.Response(200, json={"success": True, "data": {"sid": "ds2_secure_sid"}})
@@ -79,6 +79,7 @@ async def test_download_station2_multipart_transfers_sid_and_cookie(tmp_path: Pa
 
         if api == "SYNO.DownloadStation2.Task" and method == "create":
             captured_url_sid = request.url.params.get("_sid", "")
+            assert b'name="_sid"\r\n\r\nds2_secure_sid' in request.content
             captured_cookie_header = request.headers.get("Cookie", "")
             if b'name="destination"' in request.content:
                 # Извлекаем значение destination из multipart payload
@@ -91,7 +92,7 @@ async def test_download_station2_multipart_transfers_sid_and_cookie(tmp_path: Pa
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     client = SynoDownloadStationClient(base)
 
@@ -101,7 +102,7 @@ async def test_download_station2_multipart_transfers_sid_and_cookie(tmp_path: Pa
             destination="///volume1//downloads///iso///",
         )
         assert res.get("task_id") == "ds2_task_01"
-        assert captured_url_sid == "ds2_secure_sid"
+        assert not captured_url_sid
         assert captured_cookie_header == "id=ds2_secure_sid"
         assert captured_form_destination == "volume1/downloads/iso"
     finally:
@@ -126,8 +127,8 @@ async def test_download_station_fallback_from_v2_to_v1(tmp_path: Path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal v2_attempted, v1_succeeded, v1_destination
 
-        api = request.url.params.get("api")
-        method = request.url.params.get("method")
+        api = request_params(request).get("api")
+        method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": "fallback_sid"}})
@@ -160,7 +161,7 @@ async def test_download_station_fallback_from_v2_to_v1(tmp_path: Path) -> None:
 
         return httpx.Response(404)
 
-    cfg = SynoSettings(host="mock-nas", session_file=tmp_path / ".session.json")
+    cfg = mock_settings(tmp_path / ".session.json")
     base = BaseSynoClient(config=cfg, transport=httpx.MockTransport(handler))
     client = SynoDownloadStationClient(base)
 
