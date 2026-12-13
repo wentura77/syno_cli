@@ -1,13 +1,18 @@
-"""Контракт ответа SYNO.API.Auth при входе в DSM."""
+"""Вход и выход через SYNO.API.Auth, проверка идентификаторов сессии."""
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, ValidationError
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
 
-from syno_cli.constants import DSM_ERR_BAD_CREDENTIALS, DSM_ERR_UNKNOWN
+from syno_cli.client.protocol import ApiMap
+from syno_cli.config import SynoSettings
+from syno_cli.constants import DSM_ERR_BAD_CREDENTIALS, DSM_ERR_UNKNOWN, SESSION_NAME
 from syno_cli.exceptions import DsmAuthError
 
 AUTH_API = "SYNO.API.Auth"
+AUTH_VERSION = 6
+AUTH_PATH = "/webapi/auth.cgi"
 
 
 class _Session(BaseModel):
@@ -21,7 +26,7 @@ class _Session(BaseModel):
 class CachedSession(_Session):
     """Данные сохранённой сессии после проверки её области действия."""
 
-    api_map: dict[str, dict[str, JsonValue]] = Field(default_factory=dict)
+    api_map: ApiMap = Field(default_factory=dict)
 
 
 class _Success(BaseModel):
@@ -69,3 +74,56 @@ def parse_login(content: bytes) -> str:
     if isinstance(response, _Failure):
         raise DsmAuthError(response.error.code, AUTH_API)
     return response.data.sid
+
+
+async def login(
+    client: httpx.AsyncClient, config: SynoSettings, endpoint: tuple[str, int], otp_code: str | None
+) -> str:
+    """Отправляет реквизиты в теле POST и возвращает проверенный SID.
+
+    Args:
+        client: Клиент HTTPX для выбранного NAS.
+        config: Настройки с учётными данными DSM.
+        endpoint: Путь и версия SYNO.API.Auth.
+        otp_code: Одноразовый код с приоритетом над настройками.
+
+    Raises:
+        DsmAuthError: Недопустимый ответ DSM или отказ во входе.
+        httpx.HTTPError: Ошибка HTTP или транспорта.
+    """
+    path, version = endpoint
+    form = {
+        "api": AUTH_API,
+        "version": str(version),
+        "method": "login",
+        "account": config.user,
+        "passwd": config.password,
+        "session": SESSION_NAME,
+        "format": "sid",
+    }
+    if code := otp_code or config.otp_code:
+        form["otp_code"] = code
+    response = await client.post(path, data=form)
+    response.raise_for_status()
+    return parse_login(response.content)
+
+
+async def logout(client: httpx.AsyncClient, endpoint: tuple[str, int], sid: str) -> None:
+    """Завершает сессию sid по указанному маршруту DSM.
+
+    Raises:
+        httpx.HTTPError: Сервер не принял запрос или недоступен.
+    """
+    path, version = endpoint
+    response = await client.post(
+        path,
+        headers={"Cookie": f"id={sid}"},
+        data={
+            "api": AUTH_API,
+            "version": str(version),
+            "method": "logout",
+            "session": SESSION_NAME,
+            "_sid": sid,
+        },
+    )
+    response.raise_for_status()

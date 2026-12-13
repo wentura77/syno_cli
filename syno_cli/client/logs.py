@@ -4,7 +4,9 @@ import logging
 from typing import Any, Optional
 
 from syno_cli.client.base import BaseSynoClient
+from syno_cli.client.protocol import records
 from syno_cli.constants import DEFAULT_LOG_LINES
+from syno_cli.exceptions import DsmUnsupportedApiError
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +55,8 @@ class SynoLogsClient:
             )
             items = data.get("items", data.get("logs", []))
             if isinstance(items, list):
-                return list(items)
-        except Exception:
+                return records(items)
+        except DsmUnsupportedApiError:
             logger.debug("Журнал недоступен через основной API, используется резервный.")
 
         data = await self.base.request(
@@ -64,4 +66,4 @@ class SynoLogsClient:
             params=params,
         )
         items = data.get("items", data.get("logs", []))
-        return list(items) if isinstance(items, list) else []
+        return records(items) if isinstance(items, list) else []

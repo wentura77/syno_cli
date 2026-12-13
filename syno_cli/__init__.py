@@ -10,7 +10,13 @@ from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.config import SynoSettings
 from syno_cli.config import __getattr__ as __getattr__
 from syno_cli.constants import ExitCode
-from syno_cli.exceptions import ConfigurationError, DsmApiError, DsmAuthError, DsmTaskNotFoundError
+from syno_cli.exceptions import (
+    ConfigurationError,
+    DsmApiError,
+    DsmAuthError,
+    DsmTaskNotFoundError,
+    DsmUnsupportedApiError,
+)
 from syno_cli.facade import SynoDSM
 
 __all__ = [
@@ -29,4 +35,5 @@ __all__ = [
     "DsmApiError",
     "DsmAuthError",
     "DsmTaskNotFoundError",
+    "DsmUnsupportedApiError",
 ]

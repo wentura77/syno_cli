@@ -49,6 +49,10 @@ class DsmAuthError(DsmApiError):
     """Исключение ошибок аутентификации, авторизации или невалидной сессии."""
 
 
+class DsmUnsupportedApiError(DsmApiError):
+    """DSM не поддерживает запрошенный интерфейс, метод или версию."""
+
+
 class DsmTaskNotFoundError(DsmApiError):
     """Исключение при отсутствии запрашиваемой задачи, контейнера или ВМ."""
 

@@ -3,6 +3,7 @@
 from typing import Any, Optional
 
 from syno_cli.client.base import BaseSynoClient
+from syno_cli.client.protocol import ApiData, records
 from syno_cli.constants import DEFAULT_DOCKER_LOG_TAIL
 
 
@@ -113,7 +114,7 @@ class SynoDockerClient:
             version=1,
             params={"limit": -1, "offset": 0},
         )
-        return list(data.get("containers", []))
+        return records(data.get("containers", []))
 
     async def start_container(self, name: str) -> dict[str, Any]:
         """
@@ -182,7 +183,7 @@ class SynoDockerClient:
             version=1,
             params={"limit": -1, "offset": 0},
         )
-        return list(data.get("images", []))
+        return records(data.get("images", []))
 
     async def pull_image(self, repository: str, tag: str = "latest") -> dict[str, Any]:
         """
@@ -237,7 +238,7 @@ class SynoDockerClient:
         stats = data.get("resources", data.get("containers", []))
         if isinstance(stats, dict) and "cpu" in stats:
             return [{"name": name or "unknown", **stats}]
-        return list(stats) if isinstance(stats, list) else []
+        return records(stats) if isinstance(stats, list) else []
 
     async def get_container_logs(self, name: str, tail: int = DEFAULT_DOCKER_LOG_TAIL) -> list[str]:
         """Возвращает последние строки журнала событий (логов) контейнера.
@@ -250,7 +251,7 @@ class SynoDockerClient:
             list[str]: Список отформатированных строк лога в хронологическом порядке.
         """
         clean_name = name.lstrip("/")
-        params = {
+        params: ApiData = {
             "name": f'"{clean_name}"',
             "limit": tail,
             "offset": 0,
@@ -344,7 +345,7 @@ class SynoDockerClient:
             version=1,
             params={"limit": -1, "offset": 0},
         )
-        return list(data.get("projects", []))
+        return records(data.get("projects", []))
 
     async def build_or_start_project(
         self,

@@ -14,6 +14,7 @@ from syno_cli.client.file_station import SynoFileStationClient
 from syno_cli.client.logs import SynoLogsClient
 from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.config import SynoSettings
+from syno_cli.session_storage import BaseSessionStorage
 
 
 class SynoDSM:
@@ -51,6 +52,7 @@ class SynoDSM:
         *,
         ca_cert: Path | None = None,
         is_insecure: bool = False,
+        storage: BaseSessionStorage | None = None,
     ) -> None:
         """Инициализирует фасадный клиент DSM.
 
@@ -66,6 +68,7 @@ class SynoDSM:
             settings: Готовый экземпляр `SynoSettings`.
             ca_cert: Путь к файлу доверенных сертификатов CA (PEM).
             is_insecure: Отключить проверку сертификата только для этого клиента.
+            storage: Хранилище сессии, приоритетнее session_backend.
             transport: Кастомный HTTP-транспорт для тестирования.
         """
         if settings is not None:
@@ -90,6 +93,7 @@ class SynoDSM:
 
         self.base = BaseSynoClient(
             config=cfg,
+            storage=storage,
             is_insecure=is_insecure,
             transport=transport,
             session_backend=session_backend,

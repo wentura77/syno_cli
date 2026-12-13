@@ -5,6 +5,7 @@ import logging
 from typing import Any, Optional
 
 from syno_cli.client.base import BaseSynoClient
+from syno_cli.client.protocol import records
 from syno_cli.constants import (
     BYTES_IN_KB,
     DEFAULT_VMM_CPU_WEIGHT,
@@ -13,6 +14,7 @@ from syno_cli.constants import (
     DEFAULT_VMM_RAM_MB,
     DEFAULT_VMM_VNIC_VIRTIO,
 )
+from syno_cli.exceptions import DsmUnsupportedApiError
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +76,8 @@ class SynoVmmClient:
             )
             guests = data.get("guests", [])
             if isinstance(guests, list) and guests:
-                return list(guests)
-        except Exception:
+                return records(guests)
+        except DsmUnsupportedApiError:
             logger.debug("Не удалось запросить список ВМ, используется резервный API.")
 
         data = await self.base.request(
@@ -84,7 +86,7 @@ class SynoVmmClient:
             version=1,
             params={"additional": "true"},
         )
-        return list(data.get("guests", []))
+        return records(data.get("guests", []))
 
     async def guest_power_action(self, guest_name: str, action: str) -> dict[str, Any]:
         """Выполняет действие над питанием виртуальной машины.
@@ -105,7 +107,7 @@ class SynoVmmClient:
                 params={"guest_name": f'"{clean_name}"'},
                 http_method="POST",
             )
-        except Exception:
+        except DsmUnsupportedApiError:
             return await self.base.request(
                 "SYNO.Virtualization.API.Guest.Action",
                 action,
@@ -124,12 +126,12 @@ class SynoVmmClient:
             data = await self.base.request("SYNO.Virtualization.Guest.Image", "list", version=1)
             images = data.get("images", [])
             if isinstance(images, list) and images:
-                return list(images)
-        except Exception:
+                return records(images)
+        except DsmUnsupportedApiError:
             logger.debug("Не удалось запросить образы, используется резервный API.")
 
         data = await self.base.request("SYNO.Virtualization.API.Guest.Image", "list", version=1)
-        return list(data.get("images", []))
+        return records(data.get("images", []))
 
     async def import_image(
         self,
@@ -163,7 +165,7 @@ class SynoVmmClient:
                 },
                 http_method="POST",
             )
-        except Exception:
+        except DsmUnsupportedApiError:
             return await self.base.request(
                 "SYNO.Virtualization.API.Guest.Image",
                 "create",
@@ -172,7 +174,7 @@ class SynoVmmClient:
                     "image_name": image_name,
                     "ds_file_path": ds_file_path,
                     "type": image_type.lower(),
-                    "storage_names": storages,
+                    "storage_names": [*storages],
                 },
                 http_method="POST",
             )
@@ -187,10 +189,10 @@ class SynoVmmClient:
             res = await self.base.request(
                 "SYNO.Virtualization.Host", "list", version=1, http_method="POST"
             )
-            hosts = res.get("hosts", [])
-            if isinstance(hosts, list) and hosts:
+            hosts = records(res.get("hosts", []))
+            if hosts:
                 return str(hosts[0].get("host_id", "")), str(hosts[0].get("host_name", ""))
-        except Exception:
+        except DsmUnsupportedApiError:
             logger.debug("Не удалось определить основной хост VMM.")
         return "", ""
 
@@ -207,11 +209,11 @@ class SynoVmmClient:
             res = await self.base.request(
                 "SYNO.Virtualization.Repo", "list", version=1, http_method="POST"
             )
-            repos = res.get("repos", [])
-            if isinstance(repos, list) and repos:
+            repos = records(res.get("repos", []))
+            if repos:
                 target = _match_cluster_item(repos, storage_name, "repo_name", "repo_id")
                 return str(target.get("repo_id", "")), str(target.get("repo_name", ""))
-        except Exception:
+        except DsmUnsupportedApiError:
             logger.debug("Не удалось определить хранилище VMM.")
         return "", storage_name or ""
 
@@ -228,11 +230,11 @@ class SynoVmmClient:
             res = await self.base.request(
                 "SYNO.Virtualization.Network", "list", version=1, http_method="POST"
             )
-            networks = res.get("networks", [])
-            if isinstance(networks, list) and networks:
+            networks = records(res.get("networks", []))
+            if networks:
                 target = _match_cluster_item(networks, network, "network_name", "network_id")
                 return str(target.get("network_id", ""))
-        except Exception:
+        except DsmUnsupportedApiError:
             logger.debug("Не удалось определить сеть VMM.")
         return ""
 
@@ -360,7 +362,7 @@ class SynoVmmClient:
                 params=params,
                 http_method="POST",
             )
-        except Exception:
+        except DsmUnsupportedApiError:
             disk_bytes = int(disk_size_gb * (BYTES_IN_KB**3))
             fallback_params: dict[str, Any] = {
                 "guest_name": clean_name,
@@ -398,7 +400,7 @@ class SynoVmmClient:
                 params={"guest_name": f'"{clean_name}"', "description": f'"{description}"'},
                 http_method="POST",
             )
-        except Exception:
+        except DsmUnsupportedApiError:
             return await self.base.request(
                 "SYNO.Virtualization.API.Snapshot",
                 "create",

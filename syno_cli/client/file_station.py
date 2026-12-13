@@ -3,11 +3,12 @@
 import io
 import json
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import IO, Any, Callable, Optional
 
 import httpx
 
 from syno_cli.client.base import BaseSynoClient
+from syno_cli.client.protocol import records
 from syno_cli.constants import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_TIMEOUT_SEC,
@@ -42,6 +43,16 @@ class _ProgressFileReader(io.BufferedReader):
         if chunk and self._callback:
             self._callback(len(chunk))
         return chunk
+
+
+def _open_upload(
+    path: Path, content: bytes | None, callback: Callable[[int], None] | None
+) -> IO[bytes]:
+    if content is not None:
+        return io.BytesIO(content)
+    if callback:
+        return _ProgressFileReader(io.FileIO(path, "rb"), callback)
+    return path.open("rb")
 
 
 def _normalize_remote_path(path: str) -> str:
@@ -84,7 +95,7 @@ class SynoFileStationClient:
             version=2,
             params={"additional": ["real_path", "size", "time"]},
         )
-        return list(data.get("shares", []))
+        return records(data.get("shares", []))
 
     async def list_dir(self, folder_path: str) -> list[dict[str, Any]]:
         """Возвращает список файлов и подпапок в указанной директории.
@@ -108,7 +119,7 @@ class SynoFileStationClient:
                 "additional": ["real_path", "size", "time", "perm"],
             },
         )
-        return list(data.get("files", []))
+        return records(data.get("files", []))
 
     async def mkdir(self, folder_path: str, name: str) -> dict[str, Any]:
         """Создает новую папку внутри указанного каталога.
@@ -161,20 +172,13 @@ class SynoFileStationClient:
             pool=UPLOAD_POOL_TIMEOUT_SEC,
         )
 
-        form_params: dict[str, Any] = {
+        form_params = {
             "path": clean_dest,
             "create_parents": "true",
             "overwrite": "true" if overwrite else "false",
         }
 
-        if content_stream is not None:
-            file_obj: Any = io.BytesIO(content_stream)
-        elif progress_callback:
-            file_obj = _ProgressFileReader(io.FileIO(local_path, "rb"), progress_callback)
-        else:
-            file_obj = open(local_path, "rb")
-
-        try:
+        with _open_upload(local_path, content_stream, progress_callback) as file_obj:
             return await self.base.request(
                 "SYNO.FileStation.Upload",
                 "upload",
@@ -184,9 +188,6 @@ class SynoFileStationClient:
                 files={"file": (local_path.name, file_obj, "application/octet-stream")},
                 timeout=upload_timeout,
             )
-        finally:
-            if hasattr(file_obj, "close"):
-                file_obj.close()
 
     async def download_file(
         self,

@@ -1,16 +1,14 @@
 """Клиент мониторинга и управления задачами закачки в Download Station."""
 
 import json
-import logging
 import re
 from pathlib import Path
 from typing import Any, Optional
 
 from syno_cli.client.base import BaseSynoClient
+from syno_cli.client.protocol import ApiData, Parameters, records
 from syno_cli.constants import DSM_ERR_API_NOT_EXISTS
-from syno_cli.exceptions import DsmApiError
-
-logger = logging.getLogger(__name__)
+from syno_cli.exceptions import DsmApiError, DsmUnsupportedApiError
 
 
 def normalize_destination(destination: Optional[str]) -> Optional[str]:
@@ -39,16 +37,6 @@ class SynoDownloadStationClient:
             base: Экземпляр базового клиента DSM.
         """
         self.base = base
-
-    async def _ensure_ready(self) -> None:
-        """Гарантирует наличие сессии и обнаружение API перед вызовом."""
-        if not self.base.api_map:
-            try:
-                await self.base.discover_apis()
-            except Exception:
-                logger.debug("Карта API недоступна, используются стандартные пути DSM.")
-        if not self.base.sid:
-            await self.base.login()
 
     def _normalize_task_ids(self, task_id: str | list[str]) -> str:
         """Приводит одиночный ID или список к строке формата DSM 'id1,id2'."""
@@ -85,7 +73,7 @@ class SynoDownloadStationClient:
                 "list",
                 params={"additional": ["detail", "transfer"]},
             )
-            return list(data.get("task", data.get("tasks", [])))
+            return records(data.get("task", data.get("tasks", [])))
 
         data = await self.base.request(
             "SYNO.DownloadStation.Task",
@@ -93,7 +81,7 @@ class SynoDownloadStationClient:
             version=1,
             params={"additional": "detail,transfer"},
         )
-        return list(data.get("tasks", []))
+        return records(data.get("tasks", []))
 
     async def get_statistic(self) -> dict[str, Any]:
         """Возвращает агрегированную статистику скоростей Download Station.
@@ -174,8 +162,6 @@ class SynoDownloadStationClient:
         Returns:
             dict[str, Any]: Ответ сервера.
         """
-        file_bytes = file_path.read_bytes()
-
         if "SYNO.DownloadStation2.Task" in self.base.api_map:
             _, ver = self.base.resolve_endpoint("SYNO.DownloadStation2.Task", 2)
             form_v2 = {
@@ -185,32 +171,35 @@ class SynoDownloadStationClient:
                 "destination": json.dumps(clean_dest or ""),
             }
             try:
-                return await self.base.request(
-                    "SYNO.DownloadStation2.Task",
-                    "create",
-                    version=ver,
-                    params=form_v2,
-                    http_method="POST",
-                    files={"torrent": (file_path.name, file_bytes, "application/x-bittorrent")},
+                return await self._upload_task(
+                    file_path, "SYNO.DownloadStation2.Task", ver, "torrent", form_v2
                 )
-            except DsmApiError:
+            except DsmUnsupportedApiError:
                 if "SYNO.DownloadStation.Task" not in self.base.api_map:
                     raise
 
         _, ver_v1 = self.base.resolve_endpoint("SYNO.DownloadStation.Task", 2)
-        form_v1: dict[str, Any] = {"destination": clean_dest} if clean_dest else {}
-        return await self.base.request(
-            "SYNO.DownloadStation.Task",
-            "create",
-            version=min(ver_v1, 3),
-            params=form_v1,
-            http_method="POST",
-            files={"file": (file_path.name, file_bytes, "application/x-bittorrent")},
+        form_v1 = {"destination": clean_dest} if clean_dest else {}
+        return await self._upload_task(
+            file_path, "SYNO.DownloadStation.Task", min(ver_v1, 3), "file", form_v1
         )
+
+    async def _upload_task(
+        self, path: Path, api: str, version: int, field: str, form: Parameters
+    ) -> ApiData:
+        with path.open("rb") as stream:
+            return await self.base.request(
+                api,
+                "create",
+                version=version,
+                params=form,
+                http_method="POST",
+                files={field: (path.name, stream, "application/x-bittorrent")},
+            )
 
     async def pause_task(self, task_id: str | list[str]) -> Any:
         """Приостанавливает выполнение одной или нескольких задач скачивания."""
-        await self._ensure_ready()
+        await self.base.ensure_authenticated()
         ids_str = self._normalize_task_ids(task_id)
         api_name = (
             "SYNO.DownloadStation2.Task"
@@ -234,7 +223,7 @@ class SynoDownloadStationClient:
         Returns:
             dict[str, Any]: Ответ сервера.
         """
-        await self._ensure_ready()
+        await self.base.ensure_authenticated()
         ids_str = self._normalize_task_ids(task_id)
         api_name = (
             "SYNO.DownloadStation2.Task"
@@ -259,7 +248,7 @@ class SynoDownloadStationClient:
         Returns:
             dict[str, Any]: Ответ сервера.
         """
-        await self._ensure_ready()
+        await self.base.ensure_authenticated()
         ids_str = self._normalize_task_ids(task_id)
         api_name = (
             "SYNO.DownloadStation2.Task"

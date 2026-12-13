@@ -29,8 +29,9 @@ DSM_ERR_API_NOT_EXISTS: Final[int] = 102
 DSM_ERR_INVALID_SESSION: Final[int] = 119
 DSM_ERR_BAD_CREDENTIALS: Final[int] = 400
 
-SESSION_EXPIRED_CODES: Final[frozenset[int]] = frozenset({105, 106, 107, 119})
-AUTH_ERROR_CODES: Final[frozenset[int]] = frozenset({400, 401, 402, 403, 404, 408})
+UNSUPPORTED_API_CODES: Final = frozenset({DSM_ERR_API_NOT_EXISTS, 103, 104})
+SESSION_EXPIRED_CODES: Final = frozenset({106, 107, DSM_ERR_INVALID_SESSION})
+AUTH_ERROR_CODES: Final = frozenset({105, DSM_ERR_BAD_CREDENTIALS, 401, 402, 403, 404, 408})
 
 # Единицы времени и объемов данных
 BYTES_IN_KB: Final[float] = 1024.0
