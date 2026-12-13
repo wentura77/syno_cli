@@ -4,7 +4,7 @@ import json
 
 import httpx
 
-from syno_cli.client.protocol import ApiCall, ApiData, Files, Parameters, parse_response
+from syno_cli.client.protocol import ApiCall, Files, Parameters, parse_payload
 from syno_cli.client.tls import create_ssl_context
 from syno_cli.config import SynoSettings
 from syno_cli.constants import (
@@ -15,6 +15,7 @@ from syno_cli.constants import (
     MAX_KEEPALIVE_CONNECTIONS,
 )
 from syno_cli.exceptions import DsmApiError
+from syno_cli.models.base import ApiResult
 
 
 def create_client(
@@ -75,7 +76,7 @@ async def send(
     http_method: str,
     files: Files | None,
     timeout: httpx.Timeout | None,
-) -> ApiData:
+) -> ApiResult:
     """Передаёт один запрос и возвращает проверенные данные DSM.
 
     Args:
@@ -113,4 +114,4 @@ async def send(
                 DSM_ERR_INVALID_SESSION, call.api, "Сервер NAS разорвал соединение"
             ) from None
     response.raise_for_status()
-    return parse_response(response.content, call.api)
+    return parse_payload(response.content, call.api)

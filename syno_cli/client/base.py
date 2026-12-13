@@ -6,10 +6,11 @@ from types import TracebackType
 import httpx
 
 from syno_cli.client import discovery, streaming
-from syno_cli.client.protocol import ApiCall, ApiData, ApiMap, Files, Parameters
+from syno_cli.client.protocol import ApiCall, ApiData, ApiMap, Files, Parameters, require_object
 from syno_cli.client.session import SessionManager, select_storage
 from syno_cli.client.transport import can_replay, create_client, send
 from syno_cli.config import SynoSettings
+from syno_cli.models.base import ApiResult
 from syno_cli.session_storage import BaseSessionStorage
 
 
@@ -123,11 +124,47 @@ class BaseSynoClient:
             httpx.HTTPError: Ошибка HTTP или транспорта.
             ValueError: Неподдерживаемый метод или файлы вне POST.
         """
+        result = await self._request(
+            api_name, method, version, params, http_method, files, timeout, retry_auth
+        )
+        return require_object(result, api_name)
+
+    async def request_batch(
+        self, api_name: str, method: str, params: Parameters, version: int = 1
+    ) -> ApiResult:
+        """Отправляет пакетный POST, сохраняя индивидуальные результаты DSM.
+
+        Args:
+            api_name: Интерфейс DSM.
+            method: Действие над группой объектов.
+            params: Аргументы пакетной операции.
+            version: Версия API.
+
+        Returns:
+            Словарь общей операции или список записей по объектам.
+
+        Raises:
+            DsmApiError: Отказ DSM или некорректная структура ответа.
+            httpx.HTTPError: Ошибка HTTP или транспорта.
+        """
+        return await self._request(api_name, method, version, params, "POST", None, None, True)
+
+    async def _request(
+        self,
+        api_name: str,
+        method: str,
+        version: int | None,
+        params: Parameters | None,
+        http_method: str,
+        files: Files | None,
+        timeout: httpx.Timeout | None,
+        retry_auth: bool,
+    ) -> ApiResult:
         verb = http_method.upper()
         if verb not in {"GET", "POST"} or (files and verb != "POST"):
             raise ValueError("Поддерживаются GET и POST, файлы передаются только через POST.")
 
-        async def invoke(sid: str) -> ApiData:
+        async def invoke(sid: str) -> ApiResult:
             """Отправляет запрос с переданным SID и возвращает данные DSM."""
             path, detected = self.resolve_endpoint(api_name)
             call = ApiCall(

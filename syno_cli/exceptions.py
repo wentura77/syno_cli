@@ -53,6 +53,14 @@ class DsmUnsupportedApiError(DsmApiError):
     """DSM не поддерживает запрошенный интерфейс, метод или версию."""
 
 
+class DsmBatchError(DsmApiError):
+    """Отказ одной или нескольких задач внутри успешного ответа DSM."""
+
+    def __init__(self, code: int, failed_count: int) -> None:
+        self.failed_count = failed_count
+        super().__init__(code, "DownloadStation", f"Не выполнено задач — {failed_count}")
+
+
 class DsmTaskNotFoundError(DsmApiError):
     """Исключение при отсутствии запрашиваемой задачи, контейнера или ВМ."""
 

@@ -17,7 +17,7 @@ _YELLOW_STATUSES: Final[frozenset[str]] = frozenset(
     {"downloading", "paused", "waiting", "suspended", "starting"}
 )
 _RED_STATUSES: Final[frozenset[str]] = frozenset(
-    {"stopped", "shutdown", "poweroff", "crashed", "degraded", "error"}
+    {"stopped", "shutdown", "poweroff", "crashed", "degraded", "error", "failing"}
 )
 
 

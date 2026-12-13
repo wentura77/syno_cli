@@ -8,8 +8,9 @@ from pydantic import BaseModel, ConfigDict, JsonValue, StrictBool, ValidationErr
 
 from syno_cli.constants import AUTH_ERROR_CODES, DSM_ERR_UNKNOWN, UNSUPPORTED_API_CODES
 from syno_cli.exceptions import DsmApiError, DsmAuthError, DsmUnsupportedApiError
+from syno_cli.models.base import ApiData as ApiData
+from syno_cli.models.base import ApiResult
 
-ApiData: TypeAlias = dict[str, JsonValue]
 ApiMap: TypeAlias = dict[str, ApiData]
 Parameters: TypeAlias = Mapping[str, JsonValue]
 FileContent: TypeAlias = IO[bytes] | bytes | str
@@ -63,8 +64,8 @@ class _Reply(BaseModel):
         return self.error.code if self.error else DSM_ERR_UNKNOWN
 
 
-def parse_response(content: bytes, api: str) -> ApiData:
-    """Разбирает ответ DSM и возвращает поля объекта data.
+def parse_payload(content: bytes, api: str) -> ApiResult:
+    """Разбирает ответ DSM и возвращает объект или список результатов.
 
     Args:
         content: Тело ответа в байтах.
@@ -83,7 +84,23 @@ def parse_response(content: bytes, api: str) -> ApiData:
             raise DsmUnsupportedApiError(reply.error_code, api)
         error = DsmAuthError if reply.error_code in AUTH_ERROR_CODES else DsmApiError
         raise error(reply.error_code, api)
-    return reply.data if isinstance(reply.data, dict) else {}
+    if reply.data is None:
+        return {}
+    if isinstance(reply.data, dict):
+        return reply.data
+    return records(reply.data)
+
+
+def require_object(value: ApiResult, api: str) -> ApiData:
+    """Возвращает объект data или вызывает DsmApiError для неожиданного массива."""
+    if isinstance(value, list):
+        raise DsmApiError(DSM_ERR_UNKNOWN, api, "Ожидался объект данных DSM")
+    return value
+
+
+def parse_response(content: bytes, api: str) -> ApiData:
+    """Разбирает одиночный ответ DSM или вызывает DsmApiError при неверной структуре."""
+    return require_object(parse_payload(content, api), api)
 
 
 def stream_error(content: bytes) -> int | None:

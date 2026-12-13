@@ -66,6 +66,14 @@ syno_cli/
 │   ├── session_storage.py          # Зашифрованное хранение сессии (sid, api_map) с привязкой к хосту
 │   ├── exceptions.py               # Иерархия исключений (DsmApiError, DsmAuthError и др.)
 │   ├── facade.py                   # Высокоуровневый асинхронный фасад SDK (SynoDSM)
+│   ├── models/                     # Модели Pydantic для ответов DSM
+│   │   ├── base.py                 # Проверка записей и преобразование в словари SDK
+│   │   ├── core.py                 # Статус NAS, загрузка ресурсов и накопители
+│   │   ├── docker.py               # Контейнеры, образы и проекты Compose
+│   │   ├── downloads.py            # Задачи, скорости и результаты пакетных операций
+│   │   ├── files.py                # Каталоги, файлы, ссылки и статус копирования
+│   │   ├── logs.py                 # События Log Center
+│   │   └── vmm.py                  # Виртуальные машины, образы и ресурсы кластера
 │   ├── client/
 │   │   ├── __init__.py
 │   │   ├── base.py                 # Публичный интерфейс BaseSynoClient
@@ -351,6 +359,42 @@ if __name__ == "__main__":
 
 ```
 
+### Типизированные ответы SDK
+
+Пакет содержит маркер `py.typed` для статической проверки кода, который использует SDK. Для доступа к полям через атрибуты используйте методы из второй колонки. Существующие методы из третьей колонки возвращают словари или списки словарей. Оба варианта проверяют известные поля ответа DSM.
+
+| Подсистема | Модели Pydantic | Словари |
+|---|---|---|
+| `nas.core` | `system_info()`, `utilization()`, `storage_info()` | `get_system_info()`, `get_utilization()`, `get_storage_info()` |
+| `nas.files` | `shares()`, `entries(path)`, `copy_status(taskid)` | `list_shares()`, `list_dir(path)`, `get_copy_move_status(taskid)` |
+| `nas.docker` | `containers()`, `images()`, `projects()`, `container_stats()`, `inspection(name)` | `list_containers()`, `list_images()`, `list_projects()`, `get_container_stats()`, `inspect_container(name)` |
+| `nas.downloads` | `tasks()` | `list_tasks()` |
+| `nas.logs` | `entries()` | `list_logs()` |
+| `nas.vmm` | `guests()`, `images()` | `list_guests()`, `list_images()` |
+
+```python
+import asyncio
+
+from syno_cli import SynoDSM
+
+
+async def main() -> None:
+    async with SynoDSM() as nas:
+        usage = await nas.core.utilization()
+        print(f"Загрузка CPU {usage.cpu.load_percent}%")
+        storage = await nas.core.storage_info()
+        for disk in storage.disks:
+            print(disk.name, disk.smart_status, int(disk.size_total))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Метод модели `as_data()` возвращает словарь с именами полей DSM, включая дополнительные поля конкретной версии NAS. Значения по умолчанию для отсутствующих полей в словарь не попадают. Счётчики байтов могут приходить целыми числами или десятичными строками. При нарушении схемы SDK вызывает `DsmApiError` без содержимого ответа.
+
+Методы Download Station `pause_task()`, `resume_task()` и `delete_task()` сохраняют ответ сервера в виде словаря или списка результатов по ID. В списке поле `error` равно нулю для успешных действий. Для проверки всей операции вызовите `ensure_tasks_succeeded(result)` из `syno_cli.models.downloads`. При частичном отказе возникает `DsmBatchError` со свойствами `failed_count` и `code` первой ошибки. CLI возвращает код выхода `2` и не повторяет операцию.
+
 ### Прямые запросы к DSM
 
 Для вызова метода DSM напрямую используйте `BaseSynoClient`. Настройки подключения те же, что у CLI. При выходе из контекста клиент закрывает соединения. Для завершения сессии на NAS вызовите `await client.logout()` внутри контекста.
@@ -371,6 +415,7 @@ if __name__ == "__main__":
     asyncio.run(main())
 ```
 
+- Метод `request()` ожидает объект данных. Для пакетных POST с массивом результатов используйте `request_batch(api_name, method, params, version=1)`.
 - Параллельные запросы одного клиента используют общую сессию. При её истечении клиент выполняет один повторный вход и повторяет запрос не более одного раза. Отключить повтор можно через `retry_auth=False`.
 - После обрыва связи клиент не повторяет POST автоматически. Перед повтором проверьте состояние операции на NAS. При явном отказе DSM из-за истёкшей сессии повтор multipart возможен только для данных, которые можно прочитать заново.
 - Коды DSM `102`, `103` и `104` вызывают `DsmUnsupportedApiError`, подкласс `DsmApiError`. Для таких ошибок клиенты подсистем могут попробовать совместимый API. После установки нового пакета DSM обновите карту вызовом `await client.discover_apis()`.

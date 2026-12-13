@@ -14,6 +14,7 @@ from syno_cli.exceptions import (
     ConfigurationError,
     DsmApiError,
     DsmAuthError,
+    DsmBatchError,
     DsmTaskNotFoundError,
     DsmUnsupportedApiError,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "ConfigurationError",
     "DsmApiError",
     "DsmAuthError",
+    "DsmBatchError",
     "DsmTaskNotFoundError",
     "DsmUnsupportedApiError",
 ]

@@ -1,12 +1,13 @@
 """Клиент работы с системными журналами событий (Log Center) в Synology DSM."""
 
 import logging
-from typing import Any, Optional
+from typing import Optional
 
 from syno_cli.client.base import BaseSynoClient
-from syno_cli.client.protocol import records
 from syno_cli.constants import DEFAULT_LOG_LINES
 from syno_cli.exceptions import DsmUnsupportedApiError
+from syno_cli.models.base import ApiData
+from syno_cli.models.logs import LogEntry
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ class SynoLogsClient:
         limit: int = DEFAULT_LOG_LINES,
         offset: int = 0,
         keyword: Optional[str] = None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[ApiData]:
         """Запрашивает системные логи DSM.
 
         Args:
@@ -38,9 +39,19 @@ class SynoLogsClient:
             keyword: Ключевое слово для поиска.
 
         Returns:
-            list[dict[str, Any]]: Список записей системного журнала.
+            list[ApiData]: Список записей системного журнала.
         """
-        params: dict[str, Any] = {"limit": limit, "offset": offset}
+        return [item.as_data() for item in await self.entries(level, limit, offset, keyword)]
+
+    async def entries(
+        self,
+        level: Optional[str] = None,
+        limit: int = DEFAULT_LOG_LINES,
+        offset: int = 0,
+        keyword: Optional[str] = None,
+    ) -> list[LogEntry]:
+        """Возвращает события по фильтрам level, limit, offset и keyword. При отказе или неверном ответе вызывает DsmApiError."""
+        params: ApiData = {"limit": limit, "offset": offset}
         if level:
             params["level"] = level
         if keyword:
@@ -54,8 +65,7 @@ class SynoLogsClient:
                 params=params,
             )
             items = data.get("items", data.get("logs", []))
-            if isinstance(items, list):
-                return records(items)
+            return LogEntry.read_many(items)
         except DsmUnsupportedApiError:
             logger.debug("Журнал недоступен через основной API, используется резервный.")
 
@@ -66,4 +76,4 @@ class SynoLogsClient:
             params=params,
         )
         items = data.get("items", data.get("logs", []))
-        return records(items) if isinstance(items, list) else []
+        return LogEntry.read_many(items)

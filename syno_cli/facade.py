@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Optional, Type
+from typing import Optional, Type
 
 import httpx
 
@@ -74,7 +74,7 @@ class SynoDSM:
         if settings is not None:
             cfg = settings if ca_cert is None else settings.model_copy(update={"ca_cert": ca_cert})
         else:
-            overrides: dict[str, Any] = {
+            overrides: dict[str, str | int | bool | Path] = {
                 k: v
                 for k, v in {
                     "host": host,
@@ -89,7 +89,7 @@ class SynoDSM:
                 }.items()
                 if v is not None
             }
-            cfg = SynoSettings(**overrides)
+            cfg = SynoSettings.model_validate(overrides)
 
         self.base = BaseSynoClient(
             config=cfg,

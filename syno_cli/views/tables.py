@@ -5,9 +5,12 @@ from pathlib import PurePosixPath
 from typing import Any, Final, Optional
 
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
+from syno_cli.models.base import ApiData
+from syno_cli.models.core import StorageInfo, SystemInfo, Utilization
 from syno_cli.views.formatters import (
     colorize_status,
     format_bytes,
@@ -123,21 +126,19 @@ def _file_sort_key(item: dict[str, Any], sort_by: str) -> tuple[int, Any]:
     return is_dir, val
 
 
-def render_system_status(sys_info: dict[str, Any], util: dict[str, Any]) -> None:
+def render_system_status(sys_info: ApiData, util: ApiData) -> None:
     """Выводит сводную панель состояния Synology NAS.
 
     Args:
         sys_info: Данные `SYNO.Core.System`.
         util: Данные `SYNO.Core.System.Utilization`.
     """
-    model = sys_info.get("model", "Synology NAS")
-    dsm_ver = sys_info.get("firmware_ver") or sys_info.get("version_string", "DSM")
-    temp = sys_info.get("sys_temp", "—")
-    uptime = format_uptime(sys_info.get("up_time", 0))
-
-    cpu_data = util.get("cpu", {})
-    cpu_load = int(cpu_data.get("user_load", 0)) + int(cpu_data.get("system_load", 0))
-    mem_usage = util.get("memory", {}).get("real_usage", 0)
+    info = SystemInfo.read(sys_info)
+    usage = Utilization.read(util)
+    model = escape(info.model or "Synology NAS")
+    dsm_ver = escape(info.firmware_ver or info.version_string or "DSM")
+    temp = f"{info.sys_temp} °C" if info.sys_temp is not None else "—"
+    uptime = format_uptime(info.up_time)
 
     table = Table(show_header=False, box=None, padding=(0, 2))
     table.add_column("Параметр", style="bold cyan")
@@ -146,21 +147,21 @@ def render_system_status(sys_info: dict[str, Any], util: dict[str, Any]) -> None
     table.add_row("Модель устройства:", f"[bold white]{model}[/bold white]")
     table.add_row("Версия ОС:", str(dsm_ver))
     table.add_row("Время работы (Uptime):", uptime)
-    table.add_row("Температура системы:", f"{temp} °C")
-    table.add_row("Загрузка CPU:", f"{cpu_load}%")
-    table.add_row("Использование RAM:", f"{mem_usage}%")
+    table.add_row("Температура системы:", escape(temp))
+    table.add_row("Загрузка CPU:", f"{usage.cpu.load_percent}%")
+    table.add_row("Использование RAM:", f"{usage.memory.real_usage}%")
 
     console.print(
         Panel(table, title="[bold blue]Сводка состояния Synology NAS[/bold blue]", expand=False)
     )
 
 
-def render_storage_disks(storage_data: dict[str, Any]) -> None:
+def render_storage_disks(storage_data: ApiData) -> None:
     """
     Рендерит таблицу физических накопителей и их SMART/температурных показателей.
 
     Args:
-        storage_data (dict[str, Any]): Ответ метода `load_info` из `SYNO.Storage.CGI.Storage`.
+        storage_data (ApiData): Ответ метода `load_info` из `SYNO.Storage.CGI.Storage`.
     """
     table = Table(title="Физические диски и накопители")
     table.add_column("Диск", style="bold cyan")
@@ -169,18 +170,15 @@ def render_storage_disks(storage_data: dict[str, Any]) -> None:
     table.add_column("Темп.", justify="right")
     table.add_column("SMART / Статус")
 
-    for disk in storage_data.get("disks", []):
-        name = str(disk.get("name", disk.get("id", "—")))
-        model = str(disk.get("model", "—")).strip()
-        size_b = int(disk.get("size_total", 0))
-        temp = disk.get("temp", "—")
-        status = str(disk.get("status", "normal"))
+    for disk in StorageInfo.read(storage_data).disks:
+        name = disk.name or (str(disk.id) if disk.id is not None else "—")
+        statuses = dict.fromkeys(status for status in (disk.smart_status, disk.status) if status)
         table.add_row(
-            name,
-            model,
-            format_bytes(size_b),
-            f"{temp} °C" if temp != "—" else "—",
-            colorize_status(status),
+            escape(name),
+            escape((disk.model or "—").strip()),
+            format_bytes(int(disk.size_total)),
+            escape(f"{disk.temp} °C") if disk.temp is not None else "—",
+            " / ".join(colorize_status(escape(status)) for status in statuses) or "—",
         )
     console.print(table)
 
@@ -606,7 +604,7 @@ def render_docker_inspect(info: dict[str, Any]) -> None:
         if isinstance(e, dict):
             envs.append(f"{e.get('key')}={e.get('value')}")
     if not envs:
-        for raw_env in config.get("Env", []):
+        for raw_env in config.get("Env") or []:
             envs.append(str(raw_env))
     envs_str = "\n".join(envs[:10]) + ("\n..." if len(envs) > 10 else "") if envs else "—"
 

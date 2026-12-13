@@ -12,6 +12,7 @@ from syno_cli.client.core import SynoCoreClient
 from syno_cli.client.download_station import SynoDownloadStationClient
 from syno_cli.client.file_station import SynoFileStationClient
 from syno_cli.client.logs import SynoLogsClient
+from syno_cli.client.protocol import records
 from syno_cli.constants import DSM_ERR_API_NOT_EXISTS
 from syno_cli.exceptions import DsmApiError
 from tests.dsm import mock_settings, request_params
@@ -182,7 +183,7 @@ async def test_core_client_power_and_storage(tmp_path: Path) -> None:
 
         assert calls == ["reboot", "shutdown"]
         assert "disks" in storage
-        assert storage["disks"][0]["name"] == "Drive 1"
+        assert records(storage["disks"])[0]["name"] == "Drive 1"
     finally:
         await base.close()
 
@@ -242,7 +243,7 @@ async def test_file_station_copy_move_and_sharing(tmp_path: Path) -> None:
         )
         assert captured_sharing.get("password") == "PinCode123"
         assert captured_sharing.get("date_expired") == "2026-12-31"
-        assert link_res["links"][0]["url"] == "https://gofile.me/abc"
+        assert records(link_res["links"])[0]["url"] == "https://gofile.me/abc"
     finally:
         await base.close()
 

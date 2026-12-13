@@ -95,6 +95,8 @@ def test_storage_disks_parsing_and_rendering() -> None:
     assert "34 °C" in out
     assert "Drive 2" in out
     assert "48 °C" in out
+    assert "failing" in out
+    assert "red" in colorize_status("failing")
 
 
 def test_storage_pools_raid_statuses() -> None:

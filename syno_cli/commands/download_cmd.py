@@ -6,6 +6,7 @@ import typer
 
 from syno_cli.commands.common import CommandResult, cli_command, console
 from syno_cli.commands.connection import create_client
+from syno_cli.models.downloads import ensure_tasks_succeeded
 from syno_cli.views.tables import render_downloads
 
 download_app = typer.Typer(help="Мониторинг и управление закачками (Download Station).")
@@ -79,6 +80,7 @@ async def download_delete(
     _ = json_output
     async with create_client() as nas:
         res = await nas.downloads.delete_task(task_id, force_complete=force)
+        ensure_tasks_succeeded(res)
         return (
             res,
             lambda _: console.print(f"[bold red]✓ Задача '{task_id}' удалена[/bold red]"),
@@ -103,6 +105,7 @@ async def download_pause(
     _ = json_output
     async with create_client() as nas:
         res = await nas.downloads.pause_task(task_id)
+        ensure_tasks_succeeded(res)
         return (
             res,
             lambda _: console.print(
@@ -129,6 +132,7 @@ async def download_resume(
     _ = json_output
     async with create_client() as nas:
         res = await nas.downloads.resume_task(task_id)
+        ensure_tasks_succeeded(res)
         return (
             res,
             lambda _: console.print(f"[bold green]✓ Задача '{task_id}' возобновлена[/bold green]"),

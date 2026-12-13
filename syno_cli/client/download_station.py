@@ -3,12 +3,14 @@
 import json
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from syno_cli.client.base import BaseSynoClient
-from syno_cli.client.protocol import ApiData, Parameters, records
+from syno_cli.client.protocol import Parameters
 from syno_cli.constants import DSM_ERR_API_NOT_EXISTS
 from syno_cli.exceptions import DsmApiError, DsmUnsupportedApiError
+from syno_cli.models.base import ApiData, ApiResult
+from syno_cli.models.downloads import DownloadStats, DownloadTask, TaskResult
 
 
 def normalize_destination(destination: Optional[str]) -> Optional[str]:
@@ -44,15 +46,19 @@ class SynoDownloadStationClient:
             return ",".join(str(i).strip() for i in task_id if str(i).strip())
         return str(task_id).strip()
 
-    async def list_tasks(self) -> list[dict[str, Any]]:
+    async def list_tasks(self) -> list[ApiData]:
         """Получает список всех задач загрузки с детальной информацией о прогрессе.
 
         Returns:
-            list[dict[str, Any]]: Список задач скачивания.
+            list[ApiData]: Список задач скачивания.
 
         Raises:
             DsmApiError: Если пакет Download Station не установлен.
         """
+        return [task.as_data() for task in await self.tasks()]
+
+    async def tasks(self) -> list[DownloadTask]:
+        """Возвращает модели задач или вызывает DsmApiError при отказе либо неверном ответе."""
         await self.base.ensure_authenticated()
 
         if self.base.api_map:
@@ -73,7 +79,7 @@ class SynoDownloadStationClient:
                 "list",
                 params={"additional": ["detail", "transfer"]},
             )
-            return records(data.get("task", data.get("tasks", [])))
+            return DownloadTask.read_many(data.get("task", data.get("tasks", [])))
 
         data = await self.base.request(
             "SYNO.DownloadStation.Task",
@@ -81,31 +87,23 @@ class SynoDownloadStationClient:
             version=1,
             params={"additional": "detail,transfer"},
         )
-        return records(data.get("tasks", []))
+        return DownloadTask.read_many(data.get("tasks", []))
 
-    async def get_statistic(self) -> dict[str, Any]:
+    async def get_statistic(self) -> ApiData:
         """Возвращает агрегированную статистику скоростей Download Station.
 
         Returns:
-            dict[str, Any]: Словарь с ключами `speed_download` и `speed_upload`.
+            ApiData: Словарь с ключами `speed_download` и `speed_upload`.
         """
         try:
-            return await self.base.request("SYNO.DownloadStation.Statistic", "getinfo", version=1)
-        except DsmApiError as exc:
+            data = await self.base.request("SYNO.DownloadStation.Statistic", "getinfo", version=1)
+        except DsmUnsupportedApiError as exc:
             if exc.code != DSM_ERR_API_NOT_EXISTS:
                 raise
-            tasks = await self.list_tasks()
-            dl = sum(
-                int(t.get("additional", {}).get("transfer", {}).get("speed_download", 0))
-                for t in tasks
-            )
-            ul = sum(
-                int(t.get("additional", {}).get("transfer", {}).get("speed_upload", 0))
-                for t in tasks
-            )
-            return {"speed_download": dl, "speed_upload": ul}
+            return DownloadStats.aggregate(await self.tasks()).as_data()
+        return DownloadStats.read(data).as_data()
 
-    async def add_task(self, uri: str, destination: Optional[str] = None) -> dict[str, Any]:
+    async def add_task(self, uri: str, destination: Optional[str] = None) -> ApiData:
         """Добавляет новую задачу на скачивание по URL, magnet-ссылке или локальному торрент-файлу.
 
         Args:
@@ -113,7 +111,7 @@ class SynoDownloadStationClient:
             destination: Целевая папка сохранения на NAS.
 
         Returns:
-            dict[str, Any]: Ответ сервера о создании задачи.
+            ApiData: Ответ сервера о создании задачи.
         """
         await self.base.ensure_authenticated()
         clean_dest = normalize_destination(destination)
@@ -123,7 +121,7 @@ class SynoDownloadStationClient:
             return await self._add_local_file_task(local_file, clean_dest)
 
         if uri.startswith("/") and "SYNO.DownloadStation2.Task" in self.base.api_map:
-            params_v2: dict[str, Any] = {
+            params_v2: ApiData = {
                 "type": "file",
                 "file": [uri],
                 "create_list": False,
@@ -138,7 +136,7 @@ class SynoDownloadStationClient:
                 http_method="POST",
             )
 
-        params: dict[str, Any] = {"uri": uri}
+        params: ApiData = {"uri": uri}
         if clean_dest:
             params["destination"] = clean_dest
 
@@ -152,7 +150,7 @@ class SynoDownloadStationClient:
 
     async def _add_local_file_task(
         self, file_path: Path, clean_dest: Optional[str] = None
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """Загружает локальный `.torrent` или `.nzb` файл через базовый клиент.
 
         Args:
@@ -160,7 +158,7 @@ class SynoDownloadStationClient:
             clean_dest: Нормализованный путь назначения.
 
         Returns:
-            dict[str, Any]: Ответ сервера.
+            ApiData: Ответ сервера.
         """
         if "SYNO.DownloadStation2.Task" in self.base.api_map:
             _, ver = self.base.resolve_endpoint("SYNO.DownloadStation2.Task", 2)
@@ -197,68 +195,46 @@ class SynoDownloadStationClient:
                 files={field: (path.name, stream, "application/x-bittorrent")},
             )
 
-    async def pause_task(self, task_id: str | list[str]) -> Any:
-        """Приостанавливает выполнение одной или нескольких задач скачивания."""
+    async def _change_tasks(
+        self, method: str, task_id: str | list[str], force_complete: bool | None = None
+    ) -> ApiResult:
         await self.base.ensure_authenticated()
-        ids_str = self._normalize_task_ids(task_id)
-        api_name = (
-            "SYNO.DownloadStation2.Task"
-            if self.base.api_map and "SYNO.DownloadStation2.Task" in self.base.api_map
-            else "SYNO.DownloadStation.Task"
-        )
-        return await self.base.request(
-            api_name,
-            "pause",
-            version=1,
-            params={"id": ids_str},
-            http_method="POST",
-        )
+        api = "SYNO.DownloadStation2.Task"
+        if api not in self.base.api_map:
+            api = "SYNO.DownloadStation.Task"
+        params: ApiData = {"id": self._normalize_task_ids(task_id)}
+        if force_complete is not None:
+            params["force_complete"] = force_complete
+        result = await self.base.request_batch(api, method, params)
+        if isinstance(result, list):
+            return [TaskResult.read(item).as_data() for item in result]
+        return TaskResult.read(result).as_data() if "error" in result else result
 
-    async def resume_task(self, task_id: str | list[str]) -> Any:
-        """Возобновляет приостановленную задачу скачивания.
+    async def pause_task(self, task_id: str | list[str]) -> ApiResult:
+        """Приостанавливает задачи по ID. Возвращает общий ответ или результаты по ID.
 
-        Args:
-            task_id: Идентификатор задачи.
+        Raises:
+            DsmApiError: Общий отказ DSM или неверный формат результатов.
+        """
+        return await self._change_tasks("pause", task_id)
+
+    async def resume_task(self, task_id: str | list[str]) -> ApiResult:
+        """Возобновляет задачи по ID. Возвращает общий ответ или результаты по ID.
+
+        Raises:
+            DsmApiError: Общий отказ DSM или неверный формат результатов.
+        """
+        return await self._change_tasks("resume", task_id)
+
+    async def delete_task(
+        self, task_id: str | list[str], force_complete: bool = False
+    ) -> ApiResult:
+        """Удаляет задачи по ID с опциональным принудительным завершением.
 
         Returns:
-            dict[str, Any]: Ответ сервера.
+            Общий ответ или результаты по ID, включая индивидуальные ошибки.
+
+        Raises:
+            DsmApiError: Общий отказ DSM или неверный формат результатов.
         """
-        await self.base.ensure_authenticated()
-        ids_str = self._normalize_task_ids(task_id)
-        api_name = (
-            "SYNO.DownloadStation2.Task"
-            if "SYNO.DownloadStation2.Task" in self.base.api_map
-            else "SYNO.DownloadStation.Task"
-        )
-        return await self.base.request(
-            api_name,
-            "resume",
-            version=1,
-            params={"id": ids_str},
-            http_method="POST",
-        )
-
-    async def delete_task(self, task_id: str | list[str], force_complete: bool = False) -> Any:
-        """Удаляет задачу из списка Download Station.
-
-        Args:
-            task_id: Идентификатор задачи.
-            force_complete: Принудительно завершить и удалить задачу.
-
-        Returns:
-            dict[str, Any]: Ответ сервера.
-        """
-        await self.base.ensure_authenticated()
-        ids_str = self._normalize_task_ids(task_id)
-        api_name = (
-            "SYNO.DownloadStation2.Task"
-            if "SYNO.DownloadStation2.Task" in self.base.api_map
-            else "SYNO.DownloadStation.Task"
-        )
-        return await self.base.request(
-            api_name,
-            "delete",
-            version=1,
-            params={"id": ids_str, "force_complete": force_complete},
-            http_method="POST",
-        )
+        return await self._change_tasks("delete", task_id, force_complete)

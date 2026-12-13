@@ -3,18 +3,19 @@
 import io
 import json
 from pathlib import Path
-from typing import IO, Any, Callable, Optional
+from typing import IO, Callable, Optional
 
 import httpx
 
 from syno_cli.client.base import BaseSynoClient
-from syno_cli.client.protocol import records
 from syno_cli.constants import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_TIMEOUT_SEC,
     UPLOAD_POOL_TIMEOUT_SEC,
     UPLOAD_WRITE_TIMEOUT_SEC,
 )
+from syno_cli.models.base import ApiData
+from syno_cli.models.files import CopyStatus, FileEntry, SharingResult
 
 
 class _ProgressFileReader(io.BufferedReader):
@@ -83,32 +84,40 @@ class SynoFileStationClient:
         """
         self.base = base
 
-    async def list_shares(self) -> list[dict[str, Any]]:
+    async def list_shares(self) -> list[ApiData]:
         """Возвращает список корневых папок общего доступа (Shared Folders).
 
         Returns:
-            list[dict[str, Any]]: Список общих папок с их путями, размерами и временем.
+            list[ApiData]: Список общих папок с их путями, размерами и временем.
         """
+        return [item.as_data() for item in await self.shares()]
+
+    async def shares(self) -> list[FileEntry]:
+        """Возвращает общие папки. При отказе или неверном ответе вызывает DsmApiError."""
         data = await self.base.request(
             "SYNO.FileStation.List",
             "list_share",
             version=2,
             params={"additional": ["real_path", "size", "time"]},
         )
-        return records(data.get("shares", []))
+        return FileEntry.read_many(data.get("shares", []))
 
-    async def list_dir(self, folder_path: str) -> list[dict[str, Any]]:
+    async def list_dir(self, folder_path: str) -> list[ApiData]:
         """Возвращает список файлов и подпапок в указанной директории.
 
         Args:
             folder_path: Путь в File Station (например, `/docker` или `/video`).
 
         Returns:
-            list[dict[str, Any]]: Список объектов файлов и директорий с метаданными.
+            list[ApiData]: Список объектов файлов и директорий с метаданными.
         """
+        return [item.as_data() for item in await self.entries(folder_path)]
+
+    async def entries(self, folder_path: str) -> list[FileEntry]:
+        """Возвращает содержимое каталога folder_path. При отказе или неверном ответе вызывает DsmApiError."""
         clean_path = folder_path.strip()
         if not clean_path or clean_path == "/":
-            return await self.list_shares()
+            return await self.shares()
 
         data = await self.base.request(
             "SYNO.FileStation.List",
@@ -119,9 +128,9 @@ class SynoFileStationClient:
                 "additional": ["real_path", "size", "time", "perm"],
             },
         )
-        return records(data.get("files", []))
+        return FileEntry.read_many(data.get("files", []))
 
-    async def mkdir(self, folder_path: str, name: str) -> dict[str, Any]:
+    async def mkdir(self, folder_path: str, name: str) -> ApiData:
         """Создает новую папку внутри указанного каталога.
 
         Args:
@@ -129,7 +138,7 @@ class SynoFileStationClient:
             name: Имя новой директории.
 
         Returns:
-            dict[str, Any]: Данные о созданной папке.
+            ApiData: Данные о созданной папке.
         """
         clean_parent = _normalize_remote_path(folder_path)
         return await self.base.request(
@@ -147,7 +156,7 @@ class SynoFileStationClient:
         overwrite: bool = True,
         content_stream: Optional[bytes] = None,
         progress_callback: Optional[Callable[[int], None]] = None,
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """Загружает локальный файл в целевую директорию на Synology NAS.
 
         Args:
@@ -158,7 +167,7 @@ class SynoFileStationClient:
             progress_callback: Функция обратного вызова для передачи прогресса по байтам.
 
         Returns:
-            dict[str, Any]: Ответ сервера о завершении загрузки.
+            ApiData: Ответ сервера о завершении загрузки.
         """
         await self.base.ensure_authenticated()
         clean_dest = _normalize_remote_path(dest_folder_path)
@@ -229,14 +238,14 @@ class SynoFileStationClient:
             progress_callback=progress_callback,
         )
 
-    async def delete_path(self, path: str) -> dict[str, Any]:
+    async def delete_path(self, path: str) -> ApiData:
         """Удаляет указанный файл или директорию на хранилище Synology.
 
         Args:
             path: Полный путь к удаляемому объекту в File Station.
 
         Returns:
-            dict[str, Any]: Ответ сервера.
+            ApiData: Ответ сервера.
         """
         return await self.base.request(
             "SYNO.FileStation.Delete",
@@ -248,7 +257,7 @@ class SynoFileStationClient:
 
     async def copy_or_move(
         self, src_path: str, dest_folder_path: str, remove_src: bool = False
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """Запускает операцию копирования или перемещения файла/директории.
 
         Args:
@@ -257,7 +266,7 @@ class SynoFileStationClient:
             remove_src: Если `True` — выполняет перемещение (`mv`), иначе копирование (`cp`).
 
         Returns:
-            dict[str, Any]: Идентификатор задачи копирования/перемещения.
+            ApiData: Идентификатор задачи копирования/перемещения.
         """
         return await self.base.request(
             "SYNO.FileStation.CopyMove",
@@ -277,7 +286,7 @@ class SynoFileStationClient:
         path: str,
         password: Optional[str] = None,
         date_expired: Optional[str] = None,
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """Создает публичную ссылку для скачивания файла или папки.
 
         Args:
@@ -286,14 +295,14 @@ class SynoFileStationClient:
             date_expired: Дата истечения срока в формате `YYYY-MM-DD`.
 
         Returns:
-            dict[str, Any]: Сгенерированная ссылка в списке `links`.
+            ApiData: Сгенерированная ссылка в списке `links`.
         """
-        params: dict[str, Any] = {"path": [_normalize_remote_path(path)]}
+        params: ApiData = {"path": [_normalize_remote_path(path)]}
         if password:
             params["password"] = password
         if date_expired:
             params["date_expired"] = date_expired
-        return await self.base.request(
+        data = await self.base.request(
             "SYNO.FileStation.Sharing",
             "create",
             version=3,
@@ -301,16 +310,22 @@ class SynoFileStationClient:
             http_method="POST",
         )
 
-    async def get_copy_move_status(self, taskid: str) -> dict[str, Any]:
+        return SharingResult.read(data).as_data()
+
+    async def get_copy_move_status(self, taskid: str) -> ApiData:
         """Запрашивает статус выполнения асинхронной задачи копирования или перемещения.
 
         Args:
             taskid: Идентификатор задачи, полученный при вызове `copy_or_move`.
 
         Returns:
-            dict[str, Any]: Словарь с состоянием задачи (finished, progress, processed_size и др.).
+            ApiData: Словарь с состоянием задачи (finished, progress, processed_size и др.).
         """
-        return await self.base.request(
+        return (await self.copy_status(taskid)).as_data()
+
+    async def copy_status(self, taskid: str) -> CopyStatus:
+        """Возвращает состояние задачи по ID или вызывает DsmApiError при неверном ответе."""
+        data = await self.base.request(
             "SYNO.FileStation.CopyMove",
             "status",
             version=3,
@@ -318,12 +333,14 @@ class SynoFileStationClient:
             http_method="GET",
         )
 
+        return CopyStatus.read(data)
+
     async def wait_copy_move(
         self,
         taskid: str,
         poll_interval: float = 0.5,
         timeout: float = 60.0,
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """Ожидает завершения асинхронной задачи копирования или перемещения.
 
         Args:
@@ -332,7 +349,7 @@ class SynoFileStationClient:
             timeout: Максимальное время ожидания завершения задачи в секундах.
 
         Returns:
-            dict[str, Any]: Финальное состояние задачи.
+            ApiData: Финальное состояние задачи.
 
         Raises:
             TimeoutError: Если операция не завершилась за отведенное время.
@@ -343,9 +360,9 @@ class SynoFileStationClient:
 
         start_time = time.monotonic()
         while True:
-            status = await self.get_copy_move_status(taskid)
-            if status.get("finished", False):
-                return status
+            status = await self.copy_status(taskid)
+            if status.finished:
+                return status.as_data()
             if time.monotonic() - start_time > timeout:
                 raise TimeoutError(f"Превышен таймаут ожидания задачи CopyMove {taskid}")
             await asyncio.sleep(poll_interval)

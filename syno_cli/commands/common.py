@@ -17,6 +17,7 @@ from syno_cli.exceptions import (
     ConfigurationError,
     DsmApiError,
     DsmAuthError,
+    DsmBatchError,
 )
 
 console = Console(stderr=False)
@@ -86,6 +87,8 @@ def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
         is_auth_error = isinstance(exc, DsmAuthError)
         error_type = "AuthError" if is_auth_error else "DsmApiError"
         detail = DSM_ERROR_CODES.get(exc.code, "Ошибка Synology DSM API")
+        if isinstance(exc, DsmBatchError):
+            detail = f"Задачи Download Station с ошибками — {exc.failed_count}."
         exit_code = int(ExitCode.AUTH_ERROR if is_auth_error else ExitCode.API_ERROR)
     elif isinstance(exc, ConfigurationError):
         error_type, detail = "ConfigurationError", str(exc)

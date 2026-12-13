@@ -80,18 +80,12 @@ async def test_download_station_batch_pause_and_resume(tmp_path: Path) -> None:
     try:
         pause_res = await ds.pause_task(["dbid_1", "dbid_2"])
         assert captured_pause_id == "dbid_1,dbid_2"
-        # Если базовый клиент вернул список или пустой словарь при десериализации
-        if isinstance(pause_res, list):
-            assert len(pause_res) == 2
-        else:
-            assert pause_res is not None
+        expected = [{"error": 0, "id": "dbid_1"}, {"error": 0, "id": "dbid_2"}]
+        assert pause_res == expected
 
         resume_res = await ds.resume_task(["dbid_1", "dbid_2"])
         assert captured_resume_id == "dbid_1,dbid_2"
-        if isinstance(resume_res, list):
-            assert len(resume_res) == 2
-        else:
-            assert resume_res is not None
+        assert resume_res == expected
     finally:
         await base.close()
 
@@ -138,14 +132,10 @@ async def test_download_station_delete_partial_errors(tmp_path: Path) -> None:
         assert captured_delete_params.get("id") == "dbid_1,dbid_missing_999"
         assert captured_delete_params.get("force_complete") in ("true", "True")
 
-        if isinstance(delete_res, list):
-            assert len(delete_res) == 2
-            success_item = next(item for item in delete_res if item.get("id") == "dbid_1")
-            error_item = next(item for item in delete_res if item.get("id") == "dbid_missing_999")
-            assert success_item.get("error") == 0
-            assert error_item.get("error") == 100
-        else:
-            assert delete_res is not None
+        assert delete_res == [
+            {"error": 0, "id": "dbid_1"},
+            {"error": 100, "id": "dbid_missing_999"},
+        ]
     finally:
         await base.close()
 

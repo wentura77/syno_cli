@@ -2,10 +2,10 @@
 
 import json
 import logging
-from typing import Any, Optional
+from collections.abc import Sequence
+from typing import Optional
 
 from syno_cli.client.base import BaseSynoClient
-from syno_cli.client.protocol import records
 from syno_cli.constants import (
     BYTES_IN_KB,
     DEFAULT_VMM_CPU_WEIGHT,
@@ -15,38 +15,19 @@ from syno_cli.constants import (
     DEFAULT_VMM_VNIC_VIRTIO,
 )
 from syno_cli.exceptions import DsmUnsupportedApiError
+from syno_cli.models.base import ApiData
+from syno_cli.models.vmm import ClusterResource, Guest, Host, Network, Repository, VirtualImage
 
 logger = logging.getLogger(__name__)
 
 
-def _match_cluster_item(
-    items: list[dict[str, Any]],
-    query: Optional[str],
-    name_key: str,
-    id_key: str,
-) -> dict[str, Any]:
-    """Находит элемент кластера VMM (Repo или Network) по подстроке имени или точному ID.
-
-    Args:
-        items: Список элементов из API.
-        query: Поисковый запрос (имя или UUID) либо None.
-        name_key: Ключ названия элемента.
-        id_key: Ключ идентификатора элемента.
-
-    Returns:
-        dict[str, Any]: Найденный элемент или первый элемент списка.
-    """
-    if not items:
-        return {}
-    if not query:
-        return items[0]
-
-    q_lower = query.lower()
-    for item in items:
-        item_name = str(item.get(name_key, "")).lower()
-        item_id = str(item.get(id_key, "")).lower()
-        if q_lower in item_name or q_lower == item_id:
-            return item
+def _match_cluster_item(items: Sequence[ClusterResource], query: str | None) -> ClusterResource:
+    """Выбирает ресурс по части имени или ID из непустого списка VMM."""
+    if query:
+        key = query.casefold()
+        for item in items:
+            if key in item.name.casefold() or key == item.id.casefold():
+                return item
     return items[0]
 
 
@@ -61,12 +42,16 @@ class SynoVmmClient:
         """
         self.base = base
 
-    async def list_guests(self) -> list[dict[str, Any]]:
+    async def list_guests(self) -> list[ApiData]:
         """Получает список всех виртуальных машин в кластере VMM.
 
         Returns:
-            list[dict[str, Any]]: Список словарей с характеристиками и статусом ВМ.
+            list[ApiData]: Список словарей с характеристиками и статусом ВМ.
         """
+        return [item.as_data() for item in await self.guests()]
+
+    async def guests(self) -> list[Guest]:
+        """Возвращает виртуальные машины. При отказе или неверном ответе вызывает DsmApiError."""
         try:
             data = await self.base.request(
                 "SYNO.Virtualization.Guest",
@@ -74,9 +59,9 @@ class SynoVmmClient:
                 version=1,
                 params={"additional": "true"},
             )
-            guests = data.get("guests", [])
-            if isinstance(guests, list) and guests:
-                return records(guests)
+            guests = Guest.read_many(data.get("guests", []))
+            if guests:
+                return guests
         except DsmUnsupportedApiError:
             logger.debug("Не удалось запросить список ВМ, используется резервный API.")
 
@@ -86,9 +71,9 @@ class SynoVmmClient:
             version=1,
             params={"additional": "true"},
         )
-        return records(data.get("guests", []))
+        return Guest.read_many(data.get("guests", []))
 
-    async def guest_power_action(self, guest_name: str, action: str) -> dict[str, Any]:
+    async def guest_power_action(self, guest_name: str, action: str) -> ApiData:
         """Выполняет действие над питанием виртуальной машины.
 
         Args:
@@ -96,7 +81,7 @@ class SynoVmmClient:
             action: Действие (`poweron`, `shutdown`, `poweroff`, `restart`).
 
         Returns:
-            dict[str, Any]: Ответ сервера о выполнении операции.
+            ApiData: Ответ сервера о выполнении операции.
         """
         clean_name = guest_name.strip("\"'")
         try:
@@ -116,22 +101,26 @@ class SynoVmmClient:
                 http_method="POST",
             )
 
-    async def list_images(self) -> list[dict[str, Any]]:
+    async def list_images(self) -> list[ApiData]:
         """Возвращает список зарегистрированных ISO-образов и шаблонов дисков в VMM.
 
         Returns:
-            list[dict[str, Any]]: Список образов в хранилище VMM.
+            list[ApiData]: Список образов в хранилище VMM.
         """
+        return [item.as_data() for item in await self.images()]
+
+    async def images(self) -> list[VirtualImage]:
+        """Возвращает образы VMM. При отказе или неверном ответе вызывает DsmApiError."""
         try:
             data = await self.base.request("SYNO.Virtualization.Guest.Image", "list", version=1)
-            images = data.get("images", [])
-            if isinstance(images, list) and images:
-                return records(images)
+            images = VirtualImage.read_many(data.get("images", []))
+            if images:
+                return images
         except DsmUnsupportedApiError:
             logger.debug("Не удалось запросить образы, используется резервный API.")
 
         data = await self.base.request("SYNO.Virtualization.API.Guest.Image", "list", version=1)
-        return records(data.get("images", []))
+        return VirtualImage.read_many(data.get("images", []))
 
     async def import_image(
         self,
@@ -139,7 +128,7 @@ class SynoVmmClient:
         ds_file_path: str,
         image_type: str = "iso",
         storage_names: Optional[list[str]] = None,
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """Создает/импортирует новый образ (ISO или диск/OVA) в репозиторий VMM из папки NAS.
 
         Args:
@@ -149,7 +138,7 @@ class SynoVmmClient:
             storage_names: Список имен хранилищ VMM для размещения образа.
 
         Returns:
-            dict[str, Any]: Данные созданной задачи импорта образа.
+            ApiData: Данные созданной задачи импорта образа.
         """
         storages = storage_names or ["default_storage"]
         try:
@@ -189,9 +178,9 @@ class SynoVmmClient:
             res = await self.base.request(
                 "SYNO.Virtualization.Host", "list", version=1, http_method="POST"
             )
-            hosts = records(res.get("hosts", []))
+            hosts = Host.read_many(res.get("hosts", []))
             if hosts:
-                return str(hosts[0].get("host_id", "")), str(hosts[0].get("host_name", ""))
+                return hosts[0].id, hosts[0].name
         except DsmUnsupportedApiError:
             logger.debug("Не удалось определить основной хост VMM.")
         return "", ""
@@ -209,10 +198,10 @@ class SynoVmmClient:
             res = await self.base.request(
                 "SYNO.Virtualization.Repo", "list", version=1, http_method="POST"
             )
-            repos = records(res.get("repos", []))
+            repos = Repository.read_many(res.get("repos", []))
             if repos:
-                target = _match_cluster_item(repos, storage_name, "repo_name", "repo_id")
-                return str(target.get("repo_id", "")), str(target.get("repo_name", ""))
+                target = _match_cluster_item(repos, storage_name)
+                return target.id, target.name
         except DsmUnsupportedApiError:
             logger.debug("Не удалось определить хранилище VMM.")
         return "", storage_name or ""
@@ -230,10 +219,10 @@ class SynoVmmClient:
             res = await self.base.request(
                 "SYNO.Virtualization.Network", "list", version=1, http_method="POST"
             )
-            networks = records(res.get("networks", []))
+            networks = Network.read_many(res.get("networks", []))
             if networks:
-                target = _match_cluster_item(networks, network, "network_name", "network_id")
-                return str(target.get("network_id", ""))
+                target = _match_cluster_item(networks, network)
+                return target.id
         except DsmUnsupportedApiError:
             logger.debug("Не удалось определить сеть VMM.")
         return ""
@@ -258,7 +247,7 @@ class SynoVmmClient:
         hyperv: bool = True,
         cpu_weight: int = DEFAULT_VMM_CPU_WEIGHT,
         cpu_pin: int = 0,
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """Создает новую виртуальную машину в Synology Virtual Machine Manager.
 
         Args:
@@ -282,7 +271,7 @@ class SynoVmmClient:
             cpu_pin: Номер или маска привязки к физическим ядрам процессора (0 — отключено).
 
         Returns:
-            dict[str, Any]: Ответ сервера с метаданными созданной виртуальной машины.
+            ApiData: Ответ сервера с метаданными созданной виртуальной машины.
         """
         host_id, host_name = await self._resolve_primary_host()
         repo_id, repo_name = await self._resolve_storage_repo(storage_name)
@@ -304,9 +293,9 @@ class SynoVmmClient:
             }
         ]
 
-        vnics_data: list[dict[str, Any]] = []
+        vnics_data: list[ApiData] = []
         if net_id:
-            vnic_entry: dict[str, Any] = {
+            vnic_entry: ApiData = {
                 "prefer_sriov": False,
                 "vnic_type": vnic_type,
                 "type": "add",
@@ -319,7 +308,7 @@ class SynoVmmClient:
         iso_data = [iso_image_name, "unmounted"] if iso_image_name else ["unmounted", "unmounted"]
         clean_name = name.strip("\"'")
 
-        params: dict[str, Any] = {
+        params: ApiData = {
             "name": f'"{clean_name}"',
             "vcpu_num": str(vcpu_num),
             "vram_size": str(vram_size_mb),
@@ -364,7 +353,7 @@ class SynoVmmClient:
             )
         except DsmUnsupportedApiError:
             disk_bytes = int(disk_size_gb * (BYTES_IN_KB**3))
-            fallback_params: dict[str, Any] = {
+            fallback_params: ApiData = {
                 "guest_name": clean_name,
                 "vcpu_num": vcpu_num,
                 "vram_size": vram_size_mb,
@@ -381,7 +370,7 @@ class SynoVmmClient:
                 http_method="POST",
             )
 
-    async def create_snapshot(self, guest_name: str, description: str = "") -> dict[str, Any]:
+    async def create_snapshot(self, guest_name: str, description: str = "") -> ApiData:
         """Создает мгновенный снимок (snapshot) состояния виртуальной машины.
 
         Args:
@@ -389,7 +378,7 @@ class SynoVmmClient:
             description: Описание снимка.
 
         Returns:
-            dict[str, Any]: Информация о созданном снимке.
+            ApiData: Информация о созданном снимке.
         """
         clean_name = guest_name.strip("\"'")
         try:

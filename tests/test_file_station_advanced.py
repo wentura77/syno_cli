@@ -9,6 +9,7 @@ import pytest
 
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.client.file_station import SynoFileStationClient
+from syno_cli.client.protocol import records
 from tests.dsm import mock_settings
 
 
@@ -268,7 +269,7 @@ async def test_file_station_create_sharing_link_full_options(tmp_path: Path) -> 
         parsed_paths = json.loads(raw_path)
         assert parsed_paths == ["/volume1/public/presentation.pdf"]
 
-        links = result.get("links", [])
+        links = records(result["links"])
         assert len(links) == 1
         assert links[0]["url"] == "https://gofile.me/6XYZ/abc123"
         assert links[0]["has_password"] is True
@@ -307,6 +308,6 @@ async def test_file_station_create_sharing_link_minimal(tmp_path: Path) -> None:
         assert "password" not in captured_params
         assert "date_expired" not in captured_params
         assert json.loads(captured_params["path"]) == ["/volume1/public/open_doc.txt"]
-        assert result["links"][0]["url"] == "https://gofile.me/6XYZ/simple"
+        assert records(result["links"])[0]["url"] == "https://gofile.me/6XYZ/simple"
     finally:
         await base.close()

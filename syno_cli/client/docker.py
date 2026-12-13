@@ -1,22 +1,31 @@
 """Клиент управления пакетом Container Manager (Docker) через DSM Web API."""
 
-from typing import Any, Optional
+from typing import Optional
 
 from syno_cli.client.base import BaseSynoClient
-from syno_cli.client.protocol import ApiData, records
 from syno_cli.constants import DEFAULT_DOCKER_LOG_TAIL
+from syno_cli.models.base import ApiData
+from syno_cli.models.docker import (
+    ComposeProject,
+    Container,
+    ContainerInspection,
+    ContainerStats,
+    DockerImage,
+    DockerLog,
+    DockerLogs,
+)
 
 
-def _parse_port_bindings(ports: list[str]) -> list[dict[str, Any]]:
+def _parse_port_bindings(ports: list[str]) -> list[ApiData]:
     """Преобразует список строк `HOST:CONTAINER` в формат привязки портов DSM Docker.
 
     Args:
         ports: Список строк вида `["8080:80"]`.
 
     Returns:
-        list[dict[str, Any]]: Список словарей конфигурации портов.
+        list[ApiData]: Список словарей конфигурации портов.
     """
-    bindings: list[dict[str, Any]] = []
+    bindings: list[ApiData] = []
     for item in ports:
         parts = item.split(":")
         if len(parts) == 2:
@@ -30,16 +39,16 @@ def _parse_port_bindings(ports: list[str]) -> list[dict[str, Any]]:
     return bindings
 
 
-def _parse_volume_bindings(volumes: list[str]) -> list[dict[str, str]]:
+def _parse_volume_bindings(volumes: list[str]) -> list[ApiData]:
     """Преобразует список строк `/host:/container` в формат монтирования томов DSM.
 
     Args:
         volumes: Список строк монтирования.
 
     Returns:
-        list[dict[str, str]]: Список словарей конфигурации томов.
+        list[ApiData]: Список словарей конфигурации томов.
     """
-    binds: list[dict[str, str]] = []
+    binds: list[ApiData] = []
     for item in volumes:
         parts = item.split(":")
         if len(parts) == 2:
@@ -53,14 +62,14 @@ def _parse_volume_bindings(volumes: list[str]) -> list[dict[str, str]]:
     return binds
 
 
-def _parse_env_variables(env_vars: list[str]) -> list[dict[str, str]]:
+def _parse_env_variables(env_vars: list[str]) -> list[ApiData]:
     """Преобразует список строк `KEY=VALUE` в список словарей переменных окружения.
 
     Args:
         env_vars: Список строк переменных окружения.
 
     Returns:
-        list[dict[str, str]]: Список словарей `{"key": ..., "value": ...}`.
+        list[ApiData]: Список словарей `{"key": ..., "value": ...}`.
     """
     return [
         {"key": item.split("=", 1)[0], "value": item.split("=", 1)[1] if "=" in item else ""}
@@ -68,7 +77,7 @@ def _parse_env_variables(env_vars: list[str]) -> list[dict[str, str]]:
     ]
 
 
-def _format_log_entry(item: Any) -> str:
+def _format_log_entry(item: str | DockerLog) -> str:
     """Форматирует одну запись лога Docker или Compose в строку `[stream] text`.
 
     Args:
@@ -77,10 +86,10 @@ def _format_log_entry(item: Any) -> str:
     Returns:
         str: Отформатированная строка лога.
     """
-    if not isinstance(item, dict):
-        return str(item).strip()
-    text = str(item.get("text") or item.get("log") or item.get("msg") or "").strip()
-    stream_type = str(item.get("stream") or "stdout")
+    if isinstance(item, str):
+        return item.strip()
+    text = (item.text or item.log or item.msg or "").strip()
+    stream_type = item.stream or "stdout"
     return f"[{stream_type}] {text}"
 
 
@@ -101,22 +110,26 @@ class SynoDockerClient:
         """
         self.base = base
 
-    async def list_containers(self) -> list[dict[str, Any]]:
+    async def list_containers(self) -> list[ApiData]:
         """
         Возвращает список всех контейнеров и их текущее состояние.
 
         Returns:
-            list[dict[str, Any]]: Список словарей с параметрами контейнеров.
+            list[ApiData]: Список словарей с параметрами контейнеров.
         """
+        return [item.as_data() for item in await self.containers()]
+
+    async def containers(self) -> list[Container]:
+        """Возвращает контейнеры. При отказе или неверном ответе вызывает DsmApiError."""
         data = await self.base.request(
             "SYNO.Docker.Container",
             "list",
             version=1,
             params={"limit": -1, "offset": 0},
         )
-        return records(data.get("containers", []))
+        return Container.read_many(data.get("containers", []))
 
-    async def start_container(self, name: str) -> dict[str, Any]:
+    async def start_container(self, name: str) -> ApiData:
         """
         Запускает остановленный контейнер по его имени.
 
@@ -124,7 +137,7 @@ class SynoDockerClient:
             name (str): Имя контейнера в Container Manager.
 
         Returns:
-            dict[str, Any]: Результат запуска.
+            ApiData: Результат запуска.
         """
         return await self.base.request(
             "SYNO.Docker.Container",
@@ -134,7 +147,7 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def stop_container(self, name: str) -> dict[str, Any]:
+    async def stop_container(self, name: str) -> ApiData:
         """
         Останавливает работающий контейнер по его имени.
 
@@ -142,7 +155,7 @@ class SynoDockerClient:
             name (str): Имя контейнера.
 
         Returns:
-            dict[str, Any]: Результат остановки.
+            ApiData: Результат остановки.
         """
         return await self.base.request(
             "SYNO.Docker.Container",
@@ -152,7 +165,7 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def restart_container(self, name: str) -> dict[str, Any]:
+    async def restart_container(self, name: str) -> ApiData:
         """
         Перезапускает контейнер по его имени.
 
@@ -160,7 +173,7 @@ class SynoDockerClient:
             name (str): Имя контейнера.
 
         Returns:
-            dict[str, Any]: Результат перезапуска.
+            ApiData: Результат перезапуска.
         """
         return await self.base.request(
             "SYNO.Docker.Container",
@@ -170,22 +183,26 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def list_images(self) -> list[dict[str, Any]]:
+    async def list_images(self) -> list[ApiData]:
         """
         Возвращает список загруженных Docker-образов на NAS.
 
         Returns:
-            list[dict[str, Any]]: Перечень образов с тегами и размерами.
+            list[ApiData]: Перечень образов с тегами и размерами.
         """
+        return [item.as_data() for item in await self.images()]
+
+    async def images(self) -> list[DockerImage]:
+        """Возвращает образы Docker. При отказе или неверном ответе вызывает DsmApiError."""
         data = await self.base.request(
             "SYNO.Docker.Image",
             "list",
             version=1,
             params={"limit": -1, "offset": 0},
         )
-        return records(data.get("images", []))
+        return DockerImage.read_many(data.get("images", []))
 
-    async def pull_image(self, repository: str, tag: str = "latest") -> dict[str, Any]:
+    async def pull_image(self, repository: str, tag: str = "latest") -> ApiData:
         """
         Инициирует скачивание (pull) образа из Docker Registry на Synology NAS.
 
@@ -194,7 +211,7 @@ class SynoDockerClient:
             tag (str): Тег образа (по умолчанию `latest`).
 
         Returns:
-            dict[str, Any]: Информация о запущенной задаче загрузки образа.
+            ApiData: Информация о запущенной задаче загрузки образа.
         """
         return await self.base.request(
             "SYNO.Docker.Image",
@@ -204,7 +221,7 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def delete_container(self, name: str, force: bool = False) -> dict[str, Any]:
+    async def delete_container(self, name: str, force: bool = False) -> ApiData:
         """Удаляет контейнер с Synology NAS."""
         clean_name = name.lstrip("/")
         params = {
@@ -219,16 +236,20 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def get_container_stats(self, name: Optional[str] = None) -> list[dict[str, Any]]:
+    async def get_container_stats(self, name: Optional[str] = None) -> list[ApiData]:
         """Запрашивает статистику утилизации ресурсов (CPU, RAM, сеть, диск) контейнерами.
 
         Args:
             name: Опциональное имя конкретного контейнера.
 
         Returns:
-            list[dict[str, Any]]: Список метрик контейнеров.
+            list[ApiData]: Список метрик контейнеров.
         """
-        params: dict[str, Any] = {"name": name} if name else {}
+        return [item.as_data() for item in await self.container_stats(name)]
+
+    async def container_stats(self, name: Optional[str] = None) -> list[ContainerStats]:
+        """Возвращает метрики всех контейнеров или контейнера name. При отказе или неверном ответе вызывает DsmApiError."""
+        params: ApiData = {"name": name} if name else {}
         data = await self.base.request(
             "SYNO.Docker.Container.Resource",
             "get",
@@ -236,9 +257,11 @@ class SynoDockerClient:
             params=params,
         )
         stats = data.get("resources", data.get("containers", []))
-        if isinstance(stats, dict) and "cpu" in stats:
-            return [{"name": name or "unknown", **stats}]
-        return records(stats) if isinstance(stats, list) else []
+        if isinstance(stats, dict):
+            if not stats:
+                return []
+            return [ContainerStats.read({"name": name or "unknown", **stats})]
+        return ContainerStats.read_many(stats)
 
     async def get_container_logs(self, name: str, tail: int = DEFAULT_DOCKER_LOG_TAIL) -> list[str]:
         """Возвращает последние строки журнала событий (логов) контейнера.
@@ -265,20 +288,22 @@ class SynoDockerClient:
             params=params,
             http_method="POST",
         )
-        logs = data.get("logs", [])
-        if not isinstance(logs, list):
-            return []
+        logs = DockerLogs.read(data).logs
         return [_format_log_entry(item) for item in reversed(logs)]
 
-    async def inspect_container(self, name: str) -> dict[str, Any]:
+    async def inspect_container(self, name: str) -> ApiData:
         """Получает детальную конфигурацию контейнера (эквивалент docker inspect).
 
         Args:
             name: Имя целевого контейнера.
 
         Returns:
-            dict[str, Any]: Словарь параметров конфигурации и состояния контейнера.
+            ApiData: Словарь параметров конфигурации и состояния контейнера.
         """
+        return (await self.inspection(name)).as_data()
+
+    async def inspection(self, name: str) -> ContainerInspection:
+        """Возвращает конфигурацию контейнера name или вызывает DsmApiError при ошибке DSM."""
         clean_name = name.lstrip("/")
         data = await self.base.request(
             "SYNO.Docker.Container",
@@ -287,7 +312,7 @@ class SynoDockerClient:
             params={"name": f'"{clean_name}"'},
             http_method="POST",
         )
-        return dict(data) if isinstance(data, dict) else {}
+        return ContainerInspection.read(data)
 
     async def create_container(
         self,
@@ -297,7 +322,7 @@ class SynoDockerClient:
         volumes: Optional[list[str]] = None,
         env_vars: Optional[list[str]] = None,
         auto_start: bool = True,
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """
         Создает и опционально запускает новый Docker-контейнер на Synology NAS.
 
@@ -310,20 +335,20 @@ class SynoDockerClient:
             auto_start (bool): Запустить ли контейнер сразу после создания.
 
         Returns:
-            dict[str, Any]: Ответ DSM API с деталями созданного контейнера.
+            ApiData: Ответ DSM API с деталями созданного контейнера.
         """
-        container_config: dict[str, Any] = {
+        container_config: ApiData = {
             "name": name,
             "image": image,
             "is_auto_start": auto_start,
         }
 
         if ports:
-            container_config["port_bindings"] = _parse_port_bindings(ports)
+            container_config["port_bindings"] = [*_parse_port_bindings(ports)]
         if volumes:
-            container_config["volume_bindings"] = _parse_volume_bindings(volumes)
+            container_config["volume_bindings"] = [*_parse_volume_bindings(volumes)]
         if env_vars:
-            container_config["env_variables"] = _parse_env_variables(env_vars)
+            container_config["env_variables"] = [*_parse_env_variables(env_vars)]
 
         return await self.base.request(
             "SYNO.Docker.Container",
@@ -333,19 +358,23 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def list_projects(self) -> list[dict[str, Any]]:
+    async def list_projects(self) -> list[ApiData]:
         """Получает список всех проектов Docker Compose.
 
         Returns:
-            list[dict[str, Any]]: Список словарей описания проектов.
+            list[ApiData]: Список словарей описания проектов.
         """
+        return [item.as_data() for item in await self.projects()]
+
+    async def projects(self) -> list[ComposeProject]:
+        """Возвращает проекты Compose. При отказе или неверном ответе вызывает DsmApiError."""
         data = await self.base.request(
             "SYNO.Docker.Project",
             "list",
             version=1,
             params={"limit": -1, "offset": 0},
         )
-        return records(data.get("projects", []))
+        return ComposeProject.read_many(data.get("projects", []))
 
     async def build_or_start_project(
         self,
@@ -353,7 +382,7 @@ class SynoDockerClient:
         compose_content: str,
         env_content: Optional[str] = None,
         share_path: Optional[str] = None,
-    ) -> dict[str, Any]:
+    ) -> ApiData:
         """Создает или обновляет и запускает проект Docker Compose (up).
 
         Args:
@@ -363,9 +392,9 @@ class SynoDockerClient:
             share_path: Путь к папке проекта на томе NAS.
 
         Returns:
-            dict[str, Any]: Ответ сервера.
+            ApiData: Ответ сервера.
         """
-        params: dict[str, Any] = {"name": name, "content": compose_content}
+        params: ApiData = {"name": name, "content": compose_content}
         if env_content:
             params["env_content"] = env_content
         if share_path:
@@ -379,14 +408,14 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def stop_project(self, name: str) -> dict[str, Any]:
+    async def stop_project(self, name: str) -> ApiData:
         """Останавливает проект Docker Compose (down).
 
         Args:
             name: Имя проекта.
 
         Returns:
-            dict[str, Any]: Ответ сервера.
+            ApiData: Ответ сервера.
         """
         return await self.base.request(
             "SYNO.Docker.Project",
@@ -396,14 +425,14 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def restart_project(self, name: str) -> dict[str, Any]:
+    async def restart_project(self, name: str) -> ApiData:
         """Перезапускает проект Docker Compose.
 
         Args:
             name: Имя проекта.
 
         Returns:
-            dict[str, Any]: Ответ сервера.
+            ApiData: Ответ сервера.
         """
         return await self.base.request(
             "SYNO.Docker.Project",
@@ -429,7 +458,5 @@ class SynoDockerClient:
             version=1,
             params={"name": name, "limit": tail, "offset": 0},
         )
-        logs = data.get("logs", [])
-        if not isinstance(logs, list):
-            return []
+        logs = DockerLogs.read(data).logs
         return [_format_log_entry(item) for item in logs]
