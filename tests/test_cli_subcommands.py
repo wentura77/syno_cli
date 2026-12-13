@@ -166,12 +166,18 @@ def test_cli_docker_run_and_lifecycle() -> None:
         res_run = runner.invoke(
             app,
             [
-                "docker", "run",
-                "-n", "web",
-                "-i", "nginx:alpine",
-                "-p", "8080:80",
-                "-v", "/vol/html:/usr/share/nginx/html",
-                "-e", "ENV=prod",
+                "docker",
+                "run",
+                "-n",
+                "web",
+                "-i",
+                "nginx:alpine",
+                "-p",
+                "8080:80",
+                "-v",
+                "/vol/html:/usr/share/nginx/html",
+                "-e",
+                "ENV=prod",
             ],
         )
         assert res_run.exit_code == ExitCode.SUCCESS
@@ -198,7 +204,9 @@ def test_cli_docker_compose_lifecycle(tmp_path: Path) -> None:
     """Проверяет команды управления проектами Docker Compose (list, down, restart, logs)."""
     with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
-        inst.docker.list_projects = AsyncMock(return_value=[{"name": "app_stack", "status": "running"}])
+        inst.docker.list_projects = AsyncMock(
+            return_value=[{"name": "app_stack", "status": "running"}]
+        )
         inst.docker.stop_project = AsyncMock(return_value={"success": True})
         inst.docker.restart_project = AsyncMock(return_value={"success": True})
         inst.docker.get_project_logs = AsyncMock(return_value=["[app] Started"])
@@ -209,10 +217,18 @@ def test_cli_docker_compose_lifecycle(tmp_path: Path) -> None:
         assert json.loads(res_list.stdout)[0]["name"] == "app_stack"
 
         # down / restart / logs
-        assert runner.invoke(app, ["docker", "compose", "down", "app_stack"]).exit_code == ExitCode.SUCCESS
-        assert runner.invoke(app, ["docker", "compose", "restart", "app_stack"]).exit_code == ExitCode.SUCCESS
+        assert (
+            runner.invoke(app, ["docker", "compose", "down", "app_stack"]).exit_code
+            == ExitCode.SUCCESS
+        )
+        assert (
+            runner.invoke(app, ["docker", "compose", "restart", "app_stack"]).exit_code
+            == ExitCode.SUCCESS
+        )
 
-        res_logs = runner.invoke(app, ["docker", "compose", "logs", "app_stack", "--lines", "10", "--json"])
+        res_logs = runner.invoke(
+            app, ["docker", "compose", "logs", "app_stack", "--lines", "10", "--json"]
+        )
         assert res_logs.exit_code == ExitCode.SUCCESS
         assert json.loads(res_logs.stdout) == ["[app] Started"]
 
@@ -226,7 +242,9 @@ def test_cli_download_commands() -> None:
     """Проверяет весь жизненный цикл задач Download Station в CLI."""
     with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
-        inst.downloads.get_statistic = AsyncMock(return_value={"speed_download": 500, "speed_upload": 100})
+        inst.downloads.get_statistic = AsyncMock(
+            return_value={"speed_download": 500, "speed_upload": 100}
+        )
         inst.downloads.list_tasks = AsyncMock(return_value=[{"id": "t1", "title": "test.iso"}])
         inst.downloads.add_task = AsyncMock(return_value={"task_id": "t2"})
         inst.downloads.pause_task = AsyncMock(return_value={"success": True})
@@ -241,9 +259,13 @@ def test_cli_download_commands() -> None:
         assert data["tasks"][0]["id"] == "t1"
 
         # add
-        res_add = runner.invoke(app, ["download", "add", "magnet:?xt=urn:btih:123", "--dest", "downloads/torrents"])
+        res_add = runner.invoke(
+            app, ["download", "add", "magnet:?xt=urn:btih:123", "--dest", "downloads/torrents"]
+        )
         assert res_add.exit_code == ExitCode.SUCCESS
-        inst.downloads.add_task.assert_awaited_with("magnet:?xt=urn:btih:123", destination="downloads/torrents")
+        inst.downloads.add_task.assert_awaited_with(
+            "magnet:?xt=urn:btih:123", destination="downloads/torrents"
+        )
 
         # pause / resume / delete
         assert runner.invoke(app, ["download", "pause", "t1"]).exit_code == ExitCode.SUCCESS
@@ -274,10 +296,15 @@ def test_cli_vm_lifecycle() -> None:
         assert runner.invoke(app, ["vm", "images", "--json"]).exit_code == ExitCode.SUCCESS
 
         # image-import
-        res_imp = runner.invoke(app, ["vm", "image-import", "ubuntu", "/volume1/iso/u.iso", "--type", "iso"])
+        res_imp = runner.invoke(
+            app, ["vm", "image-import", "ubuntu", "/volume1/iso/u.iso", "--type", "iso"]
+        )
         assert res_imp.exit_code == ExitCode.SUCCESS
         inst.vmm.import_image.assert_awaited_with(
-            image_name="ubuntu", ds_file_path="/volume1/iso/u.iso", image_type="iso", storage_names=None
+            image_name="ubuntu",
+            ds_file_path="/volume1/iso/u.iso",
+            image_type="iso",
+            storage_names=None,
         )
 
         # power actions: start, stop (shutdown), stop --force (poweroff), restart
@@ -347,4 +374,6 @@ def test_cli_docker_inspect_json() -> None:
         payload = json.loads(result.stdout)
         assert payload["profile"]["name"] == "my-container"
         assert payload["details"]["State"]["Status"] == "running"
-        assert payload["details"]["NetworkSettings"]["Networks"]["bridge"]["IPAddress"] == "172.17.0.3"
+        assert (
+            payload["details"]["NetworkSettings"]["Networks"]["bridge"]["IPAddress"] == "172.17.0.3"
+        )

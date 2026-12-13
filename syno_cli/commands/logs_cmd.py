@@ -18,9 +18,7 @@ async def logs_list(
     level: Optional[str] = typer.Option(
         None, "--level", "-l", help="Фильтр по критичности: info, warn, err"
     ),
-    lines: int = typer.Option(
-        DEFAULT_LOG_LINES, "--lines", "-n", help="Количество строк журнала"
-    ),
+    lines: int = typer.Option(DEFAULT_LOG_LINES, "--lines", "-n", help="Количество строк журнала"),
     keyword: Optional[str] = typer.Option(None, "--query", "-q", help="Поиск по ключевому слову"),
     json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
 ) -> CommandResult:

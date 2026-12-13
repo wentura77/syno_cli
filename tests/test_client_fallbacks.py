@@ -102,7 +102,9 @@ async def test_stream_download_reauth_on_session_expired(tmp_path: Path) -> None
         method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth":
-            return httpx.Response(200, json={"success": True, "data": {"sid": f"sid_{download_attempts}"}})
+            return httpx.Response(
+                200, json={"success": True, "data": {"sid": f"sid_{download_attempts}"}}
+            )
 
         if api == "SYNO.FileStation.Download" and method == "download":
             download_attempts += 1
@@ -287,6 +289,7 @@ async def test_file_station_upload_from_memory_stream(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_download_station_statistic_fallback_calculation(tmp_path: Path) -> None:
     """Проверяет фолбэк расчета скоростей через list_tasks при ошибке Statistic (код 102)."""
+
     def handler(request: httpx.Request) -> httpx.Response:
         api = request_params(request).get("api")
         method = request_params(request).get("method")
@@ -306,8 +309,16 @@ async def test_download_station_statistic_fallback_calculation(tmp_path: Path) -
                     "success": True,
                     "data": {
                         "tasks": [
-                            {"additional": {"transfer": {"speed_download": 300, "speed_upload": 100}}},
-                            {"additional": {"transfer": {"speed_download": 700, "speed_upload": 50}}},
+                            {
+                                "additional": {
+                                    "transfer": {"speed_download": 300, "speed_upload": 100}
+                                }
+                            },
+                            {
+                                "additional": {
+                                    "transfer": {"speed_download": 700, "speed_upload": 50}
+                                }
+                            },
                         ]
                     },
                 },
@@ -328,6 +339,7 @@ async def test_download_station_statistic_fallback_calculation(tmp_path: Path) -
 @pytest.mark.asyncio
 async def test_download_station_not_installed_raises(tmp_path: Path) -> None:
     """Проверяет выброс ошибки 102, если пакет Download Station отсутствует в api_map."""
+
     def handler(request: httpx.Request) -> httpx.Response:
         api = request_params(request).get("api")
         if api == "SYNO.API.Auth":
@@ -384,7 +396,12 @@ async def test_logs_client_fallback_to_setting_log(tmp_path: Path) -> None:
                     "success": True,
                     "data": {
                         "items": [
-                            {"time": "2026-11-10", "level": "warn", "user": "root", "descr": "Fallback Log"}
+                            {
+                                "time": "2026-11-10",
+                                "level": "warn",
+                                "user": "root",
+                                "descr": "Fallback Log",
+                            }
                         ]
                     },
                 },

@@ -27,9 +27,7 @@ async def test_syno_dsm_context_manager_lifecycle(tmp_path: Path) -> None:
         method = request_params(request).get("method")
 
         if api == "SYNO.API.Auth" and method == "login":
-            return httpx.Response(
-                200, json={"success": True, "data": {"sid": "mock_facade_sid"}}
-            )
+            return httpx.Response(200, json={"success": True, "data": {"sid": "mock_facade_sid"}})
 
         if api == "SYNO.Core.System" and method == "info":
             return httpx.Response(
@@ -197,7 +195,9 @@ async def test_syno_dsm_socket_os_error_and_reauth_failure(tmp_path: Path) -> No
 
         if api == "SYNO.API.Auth" and method == "login":
             login_count += 1
-            return httpx.Response(200, json={"success": True, "data": {"sid": f"sid_{login_count}"}})
+            return httpx.Response(
+                200, json={"success": True, "data": {"sid": f"sid_{login_count}"}}
+            )
 
         # Эмулируем внезапный разрыв TCP-соединения сервером NAS
         raise OSError("Connection reset by peer")

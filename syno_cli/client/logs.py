@@ -1,9 +1,12 @@
 """Клиент работы с системными журналами событий (Log Center) в Synology DSM."""
 
+import logging
 from typing import Any, Optional
 
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.constants import DEFAULT_LOG_LINES
+
+logger = logging.getLogger(__name__)
 
 
 class SynoLogsClient:
@@ -52,7 +55,7 @@ class SynoLogsClient:
             if isinstance(items, list):
                 return list(items)
         except Exception:
-            pass
+            logger.debug("Журнал недоступен через основной API, используется резервный.")
 
         data = await self.base.request(
             "SYNO.Core.SyslogClient.Setting.Log",

@@ -157,7 +157,9 @@ async def test_download_station_fallback_from_v2_to_v1(tmp_path: Path) -> None:
                 parts = request.content.split(b'name="destination"\r\n\r\n')
                 if len(parts) > 1:
                     v1_destination = parts[1].split(b"\r\n")[0].decode("utf-8")
-            return httpx.Response(200, json={"success": True, "data": {"task_id": "legacy_v1_task"}})
+            return httpx.Response(
+                200, json={"success": True, "data": {"task_id": "legacy_v1_task"}}
+            )
 
         return httpx.Response(404)
 

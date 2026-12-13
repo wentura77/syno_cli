@@ -239,9 +239,7 @@ class SynoDockerClient:
             return [{"name": name or "unknown", **stats}]
         return list(stats) if isinstance(stats, list) else []
 
-    async def get_container_logs(
-        self, name: str, tail: int = DEFAULT_DOCKER_LOG_TAIL
-    ) -> list[str]:
+    async def get_container_logs(self, name: str, tail: int = DEFAULT_DOCKER_LOG_TAIL) -> list[str]:
         """Возвращает последние строки журнала событий (логов) контейнера.
 
         Args:
@@ -270,7 +268,6 @@ class SynoDockerClient:
         if not isinstance(logs, list):
             return []
         return [_format_log_entry(item) for item in reversed(logs)]
-
 
     async def inspect_container(self, name: str) -> dict[str, Any]:
         """Получает детальную конфигурацию контейнера (эквивалент docker inspect).
@@ -415,9 +412,7 @@ class SynoDockerClient:
             http_method="POST",
         )
 
-    async def get_project_logs(
-        self, name: str, tail: int = DEFAULT_DOCKER_LOG_TAIL
-    ) -> list[str]:
+    async def get_project_logs(self, name: str, tail: int = DEFAULT_DOCKER_LOG_TAIL) -> list[str]:
         """Получает агрегированные логи проекта Docker Compose.
 
         Args:

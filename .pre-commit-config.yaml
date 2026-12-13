@@ -20,17 +20,21 @@ repos:
       - id: trailing-whitespace
       - id: check-added-large-files
 
-  # Автоформатирование и линтинг через Ruff
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.6.9
-    hooks:
-      - id: ruff
-        args: [--fix]
-      - id: ruff-format
-
-  # Локальные проверки качества в окружении Poetry
+  # Одни и те же версии инструментов локально и в CI
   - repo: local
     hooks:
+      - id: ruff
+        name: Ruff
+        entry: poetry run ruff check --fix
+        language: system
+        types: [python]
+
+      - id: ruff-format
+        name: Ruff format
+        entry: poetry run ruff format
+        language: system
+        types: [python]
+
       - id: interrogate
         name: interrogate (docstrings coverage)
         entry: poetry run interrogate -v syno_cli

@@ -28,9 +28,7 @@ from syno_cli.commands.completion import (
         ("relative_path", "/", "relative_path"),
     ],
 )
-def test_split_incomplete_path(
-    incomplete: str, expected_parent: str, expected_prefix: str
-) -> None:
+def test_split_incomplete_path(incomplete: str, expected_parent: str, expected_prefix: str) -> None:
     """Проверяет корректность разбиения неполного пути на parent_dir и prefix."""
     parent_dir, prefix = _split_incomplete_path(incomplete)
     assert parent_dir == expected_parent
@@ -44,20 +42,14 @@ def test_build_suggestion_path_directories_and_files() -> None:
     assert _build_suggestion_path("/", "file.txt", is_dir=False) == "/file.txt"
 
     # Вложенная директория
-    assert (
-        _build_suggestion_path("/volume1", "docker", is_dir=True)
-        == "/volume1/docker/"
-    )
+    assert _build_suggestion_path("/volume1", "docker", is_dir=True) == "/volume1/docker/"
     assert (
         _build_suggestion_path("/volume1/docker", "compose.yml", is_dir=False)
         == "/volume1/docker/compose.yml"
     )
 
     # Путь с завершающим слэшем у родителя
-    assert (
-        _build_suggestion_path("/volume1/", "data", is_dir=True)
-        == "/volume1/data/"
-    )
+    assert _build_suggestion_path("/volume1/", "data", is_dir=True) == "/volume1/data/"
 
 
 # ---------------------------------------------------------------------------
@@ -79,9 +71,7 @@ def test_complete_remote_path_success() -> None:
         instance.files.list_dir = AsyncMock(return_value=mock_files)
 
         # Поиск по префиксу 'doc' в /volume1/
-        suggestions = complete_remote_path(
-            ctx=None, args=[], incomplete="/volume1/doc"
-        )
+        suggestions = complete_remote_path(ctx=None, args=[], incomplete="/volume1/doc")
 
         assert len(suggestions) == 2
         # Папка должна завершаться слэшем, файл — нет
@@ -106,9 +96,7 @@ def test_complete_remote_path_case_insensitive() -> None:
         instance.files.list_dir = AsyncMock(return_value=mock_files)
 
         # Префикс в нижнем регистре находит 'Photos' и 'phone_backup.zip'
-        suggestions = complete_remote_path(
-            ctx=None, args=[], incomplete="/volume1/ph"
-        )
+        suggestions = complete_remote_path(ctx=None, args=[], incomplete="/volume1/ph")
 
         assert len(suggestions) == 2
         assert "/volume1/Photos/" in suggestions
@@ -123,9 +111,7 @@ def test_complete_remote_path_network_or_api_error_returns_empty_list() -> None:
         instance.files.list_dir = AsyncMock(side_effect=OSError("Network unreachable"))
 
         # Вызов не должен выбрасывать исключение и ронять шелл
-        suggestions = complete_remote_path(
-            ctx=None, args=[], incomplete="/volume1/test"
-        )
+        suggestions = complete_remote_path(ctx=None, args=[], incomplete="/volume1/test")
 
         assert suggestions == []
 

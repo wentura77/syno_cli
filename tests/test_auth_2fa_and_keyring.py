@@ -30,7 +30,9 @@ async def test_auth_login_with_otp(tmp_path: Path) -> None:
             assert form["passwd"] == cfg.password
             sent_otp = form.get("otp_code")
             if sent_otp == "123456":
-                return httpx.Response(200, json={"success": True, "data": {"sid": "2fa_session_ok"}})
+                return httpx.Response(
+                    200, json={"success": True, "data": {"sid": "2fa_session_ok"}}
+                )
             return httpx.Response(200, json={"success": False, "error": {"code": 404}})
         return httpx.Response(404)
 
@@ -53,6 +55,7 @@ async def test_auth_login_with_otp(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_auth_login_invalid_otp_raises(tmp_path: Path) -> None:
     """Проверяет выброс ошибки 404 при неверном одноразовом коде 2FA."""
+
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"success": False, "error": {"code": 404}})
 

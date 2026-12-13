@@ -113,11 +113,19 @@ async def test_vmm_create_guest_structures_validation(tmp_path: Path) -> None:
         # Ответы автообнаружения кластера
         if api == "SYNO.Virtualization.Host":
             return httpx.Response(
-                200, json={"success": True, "data": {"hosts": [{"host_id": "h1", "host_name": "Host-01"}]}}
+                200,
+                json={
+                    "success": True,
+                    "data": {"hosts": [{"host_id": "h1", "host_name": "Host-01"}]},
+                },
             )
         if api == "SYNO.Virtualization.Repo":
             return httpx.Response(
-                200, json={"success": True, "data": {"repos": [{"repo_id": "r1", "repo_name": "Storage-Pool-1"}]}}
+                200,
+                json={
+                    "success": True,
+                    "data": {"repos": [{"repo_id": "r1", "repo_name": "Storage-Pool-1"}]},
+                },
             )
         if api == "SYNO.Virtualization.Network":
             return httpx.Response(
@@ -212,7 +220,11 @@ async def test_vmm_fallback_to_legacy_api_guest(tmp_path: Path) -> None:
             return httpx.Response(200, json={"success": True, "data": {"sid": "vmm_sid"}})
 
         # Кластер возвращает пустые списки
-        if api in ("SYNO.Virtualization.Host", "SYNO.Virtualization.Repo", "SYNO.Virtualization.Network"):
+        if api in (
+            "SYNO.Virtualization.Host",
+            "SYNO.Virtualization.Repo",
+            "SYNO.Virtualization.Network",
+        ):
             return httpx.Response(200, json={"success": True, "data": {}})
 
         # Сбой основного эндпоинта (например, 102 API Not Found)
@@ -223,7 +235,9 @@ async def test_vmm_fallback_to_legacy_api_guest(tmp_path: Path) -> None:
         # Фолбэк-эндпоинт
         if api == "SYNO.Virtualization.API.Guest" and method == "create":
             legacy_payload = params
-            return httpx.Response(200, json={"success": True, "data": {"guest_id": "legacy_vmm_01"}})
+            return httpx.Response(
+                200, json={"success": True, "data": {"guest_id": "legacy_vmm_01"}}
+            )
 
         return httpx.Response(404)
 

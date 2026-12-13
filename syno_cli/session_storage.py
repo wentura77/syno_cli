@@ -35,6 +35,7 @@ from syno_cli.constants import (
 
 logger = logging.getLogger(__name__)
 
+_IOREG_TIMEOUT_SECONDS: Final = 5
 _STATIC_SALT: Final[bytes] = b"syno-dsm-webapi-node-unique-salt-v1"
 _LINUX_MACHINE_ID_PATHS: Final[tuple[str, ...]] = (
     "/etc/machine-id",
@@ -70,8 +71,9 @@ def _read_darwin_platform_uuid() -> str:
     """
     try:
         output = subprocess.check_output(
-            ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+            ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
             stderr=subprocess.DEVNULL,
+            timeout=_IOREG_TIMEOUT_SECONDS,
         ).decode("utf-8")
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -209,14 +211,16 @@ class EncryptedFileStorage(BaseSessionStorage):
             self.file_path.write_text(encrypted, encoding="utf-8")
             self.file_path.chmod(SECURE_FILE_PERMISSIONS)
         except Exception as exc:
-            logger.warning("Не удалось сохранить зашифрованный файл сессии (%s)", type(exc).__name__)
+            logger.warning(
+                "Не удалось сохранить зашифрованный файл сессии (%s)", type(exc).__name__
+            )
 
     def clear(self) -> None:
         """Удаляет файл кэша сессии с диска."""
         try:
             self.file_path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.warning("Не удалось удалить файл сессии (%s)", type(exc).__name__)
 
 
 class KeyringStorage(BaseSessionStorage):
@@ -270,8 +274,8 @@ class KeyringStorage(BaseSessionStorage):
         """Удаляет запись сессии из системной связки ключей."""
         try:
             keyring.delete_password(self.service_name, self.session_key)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Запись сессии в keyring не удалена (%s)", type(exc).__name__)
 
 
 def is_keyring_available() -> bool:

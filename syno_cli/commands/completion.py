@@ -57,7 +57,9 @@ def complete_remote_path(ctx: Any, args: Any, incomplete: str) -> list[str]:
         async with create_client() as nas:
             items = await nas.files.list_dir(parent_dir)
             return [
-                _build_suggestion_path(parent_dir, str(item.get("name", "")), bool(item.get("isdir", False)))
+                _build_suggestion_path(
+                    parent_dir, str(item.get("name", "")), bool(item.get("isdir", False))
+                )
                 for item in items
                 if str(item.get("name", "")).lower().startswith(prefix_lower)
             ]

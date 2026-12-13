@@ -311,9 +311,7 @@ def render_files(
     console.print(table)
 
 
-def render_downloads(
-    tasks: list[dict[str, Any]], stats: Optional[dict[str, Any]] = None
-) -> None:
+def render_downloads(tasks: list[dict[str, Any]], stats: Optional[dict[str, Any]] = None) -> None:
     """
     Выводит сводку скоростей и таблицу активных задач в Download Station.
 
@@ -546,7 +544,11 @@ def render_docker_inspect(info: dict[str, Any]) -> None:
 
     mem_limit = profile.get("memory_limit") or details.get("HostConfig", {}).get("Memory") or 0
     mem_str = format_bytes(int(mem_limit)) if mem_limit else "Без ограничений"
-    cpu_priority = str(profile.get("cpu_priority") or details.get("HostConfig", {}).get("CpuShares") or "По умолчанию")
+    cpu_priority = str(
+        profile.get("cpu_priority")
+        or details.get("HostConfig", {}).get("CpuShares")
+        or "По умолчанию"
+    )
 
     networks: list[str] = []
     ip_addresses: list[str] = []
@@ -620,7 +622,9 @@ def render_docker_inspect(info: dict[str, Any]) -> None:
     table.add_row("Лимит памяти RAM:", mem_str)
     table.add_row("Приоритет CPU:", cpu_priority)
     table.add_row("Сеть (Network):", networks_str)
-    table.add_row("IP-адрес:", f"[bold green]{ip_str}[/bold green]" if "—" not in ip_str else ip_str)
+    table.add_row(
+        "IP-адрес:", f"[bold green]{ip_str}[/bold green]" if "—" not in ip_str else ip_str
+    )
     table.add_row("MAC-адрес:", f"[dim]{mac_str}[/dim]")
     table.add_row("Проброс портов:", ports_str)
     table.add_row("Монтирование томов:", volumes_str)

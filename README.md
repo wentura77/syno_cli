@@ -106,7 +106,7 @@ syno_cli/
 ### Требования
 
 * Python 3.11–3.14
-* Менеджер пакетов [Poetry](https://python-poetry.org/)
+* Менеджер пакетов [Poetry](https://python-poetry.org/) 2.x (в CI используется 2.5.3)
 
 ### Первое подключение
 
@@ -348,19 +348,25 @@ if __name__ == "__main__":
 
 ## Разработка и тестирование
 
-Проект поддерживает строгие проверки качества кода:
+Зависимости зафиксированы в `poetry.lock`. При изменении зависимостей обновите его командой `poetry lock` и добавьте в коммит вместе с `pyproject.toml`.
 
 ```bash
-# Статический анализ типов (mypy strict)
+poetry check --lock --strict
+poetry install
+poetry run ruff check syno_cli tests
+poetry run ruff format --check syno_cli tests
 poetry run mypy syno_cli tests
-
-# Проверка стиля и импортов (ruff)
-poetry run ruff check .
-
-# Проверка покрытия докстрингами (interrogate)
-poetry run interrogate -v syno_cli
-
-# Запуск полного набора модульных тестов
-poetry run pytest -v
-
+poetry run interrogate syno_cli
+poetry run python -m pytest -q --cov --cov-report=term-missing --cov-report=xml
+poetry build
 ```
+
+Для быстрого запуска тестов без измерения покрытия используйте `poetry run pytest -q`. Для интерактивного отчёта выполните `poetry run pytest --cov --cov-report=html` и откройте `htmlcov/index.html`. Тесты работают без подключения к NAS.
+
+### Непрерывная интеграция
+
+GitHub Actions запускает [CI](.github/workflows/ci.yml) при отправке ветки, открытии или обновлении pull request и по ручному запросу.
+
+- В Linux тесты выполняются на Python 3.11–3.14, в macOS и Windows — на Python 3.12. Каждый запуск должен покрывать не менее 90% исполняемых строк и переходов в совокупности. Настройки находятся в `[tool.coverage]` файла `pyproject.toml`.
+- На Linux с Python 3.12 проверяются lock-файл, форматирование, правила безопасности Ruff, типизация и документация. `pip-audit` проверяет установленные зависимости, включая инструменты разработки.
+- CI собирает wheel и исходный архив, проверяет зависимости установленного wheel, импорт SDK и запуск `syno_cli --help`. Отчёты `coverage.xml` и пакеты доступны в артефактах GitHub Actions семь дней. Публикация в PyPI не выполняется.

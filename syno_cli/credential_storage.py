@@ -100,13 +100,14 @@ def clear_stored_credentials(file_path: Path) -> None:
     """
     try:
         keyring.delete_password(KEYRING_AUTH_SERVICE, KEYRING_AUTH_ACCOUNT)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Запись учётных данных в keyring не удалена (%s)", type(exc).__name__)
 
     try:
         file_path.unlink(missing_ok=True)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.warning("Не удалось удалить файл учётных данных (%s)", type(exc).__name__)
+
 
 def get_credentials(backend: str, file_path: Path) -> Optional[tuple[str, str]]:
     """Извлекает сохраненные учетные данные из выбранного защищенного бэкенда.
@@ -130,6 +131,8 @@ def get_credentials(backend: str, file_path: Path) -> Optional[tuple[str, str]]:
             if creds and creds[1]:
                 return creds
         except Exception as exc:
-            logger.debug("Сбой keyring в режиме auto, переключение на файл (%s)", type(exc).__name__)
+            logger.debug(
+                "Сбой keyring в режиме auto, переключение на файл (%s)", type(exc).__name__
+            )
 
     return load_credentials_from_file(file_path)

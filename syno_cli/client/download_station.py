@@ -1,6 +1,7 @@
 """Клиент мониторинга и управления задачами закачки в Download Station."""
 
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any, Optional
@@ -8,6 +9,8 @@ from typing import Any, Optional
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.constants import DSM_ERR_API_NOT_EXISTS
 from syno_cli.exceptions import DsmApiError
+
+logger = logging.getLogger(__name__)
 
 
 def normalize_destination(destination: Optional[str]) -> Optional[str]:
@@ -43,7 +46,7 @@ class SynoDownloadStationClient:
             try:
                 await self.base.discover_apis()
             except Exception:
-                pass
+                logger.debug("Карта API недоступна, используются стандартные пути DSM.")
         if not self.base.sid:
             await self.base.login()
 
@@ -246,9 +249,7 @@ class SynoDownloadStationClient:
             http_method="POST",
         )
 
-    async def delete_task(
-        self, task_id: str | list[str], force_complete: bool = False
-    ) -> Any:
+    async def delete_task(self, task_id: str | list[str], force_complete: bool = False) -> Any:
         """Удаляет задачу из списка Download Station.
 
         Args:

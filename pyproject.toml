@@ -1,9 +1,13 @@
-[tool.poetry]
+[project]
 name = "syno-cli"
-version = "0.2.0"
+version = "0.3.0"
 description = "Комплексная CLI-утилита для управления Synology NAS через официальный DSM Web API"
-authors = ["Vitalii Kovrigin <wentura77@gmail.com>"]
+authors = [{name = "Vitalii Kovrigin", email = "wentura77@gmail.com"}]
 readme = "README.md"
+requires-python = ">=3.11,<4.0"
+dynamic = ["dependencies"]
+
+[tool.poetry]
 packages = [{include = "syno_cli"}]
 
 [tool.poetry.dependencies]
@@ -19,8 +23,9 @@ cryptography = "^50.0.2"
 keyring = "^25.7.0"
 
 [tool.poetry.group.dev.dependencies]
-pytest = "^8.2.0"
-pytest-asyncio = "^0.23.6"
+pytest = "^9.0.3"
+pytest-cov = "^7.0.0"
+pytest-asyncio = "^1.2.0"
 mypy = "^1.10.0"
 darglint = "^1.8.1"
 interrogate = "^1.5.0"
@@ -28,7 +33,7 @@ pre-commit = "^4.7.0"
 ruff = "^0.17.3"
 
 
-[tool.poetry.scripts]
+[project.scripts]
 syno_cli = "syno_cli.commands.main:run"
 
 [tool.darglint]
@@ -38,6 +43,7 @@ ignore_raise = ["DsmApiError", "DsmAuthError", "DsmTaskNotFoundError"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 filterwarnings = [
@@ -45,8 +51,18 @@ filterwarnings = [
     "ignore::DeprecationWarning:pytest_asyncio.*",
 ]
 
+[tool.coverage.run]
+branch = true
+source = ["syno_cli"]
+relative_files = true
+
+[tool.coverage.report]
+fail_under = 90
+precision = 2
+show_missing = true
+
 [build-system]
-requires = ["poetry-core"]
+requires = ["poetry-core>=2.0,<3.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.ruff]
@@ -55,8 +71,12 @@ target-version = "py311"
 exclude = [".venv", "build", "dist", ".git", "__pycache__"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W"]
+select = ["E", "F", "I", "W", "S"]
 ignore = ["E501"]
+
+[tool.ruff.lint.extend-per-file-ignores]
+"tests/**" = ["S101", "S105", "S106"]  # pytest assertions and simulated credentials
+"tests/test_views_and_tables.py" = ["S104"]  # Docker port binding in sample input
 
 [tool.ruff.format]
 quote-style = "double"

@@ -130,7 +130,10 @@ def test_cli_auth_clear_removes_artifacts(tmp_path: Path) -> None:
     assert cred_file.exists()
     assert session_file.exists()
 
-    with patch("syno_cli.commands.auth_cmd.SynoSettings") as settings_factory:
+    with (
+        patch("syno_cli.commands.auth_cmd.SynoSettings") as settings_factory,
+        patch("syno_cli.credential_storage.keyring.delete_password") as delete,
+    ):
         mock_settings = settings_factory.return_value
         mock_settings.credentials_file = cred_file
         mock_settings.session_file = session_file
@@ -139,5 +142,6 @@ def test_cli_auth_clear_removes_artifacts(tmp_path: Path) -> None:
         result = runner.invoke(app, ["auth", "clear"])
         assert result.exit_code == ExitCode.SUCCESS
         assert "полностью удалены" in result.stdout
+        delete.assert_called_once()
         assert not cred_file.exists()
         assert not session_file.exists()

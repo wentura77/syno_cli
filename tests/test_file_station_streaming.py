@@ -65,7 +65,10 @@ async def test_download_file_streams_to_directory(tmp_path: Path) -> None:
         if api == "SYNO.FileStation.Download" and method == "download":
             return httpx.Response(
                 200,
-                headers={"Content-Type": "application/octet-stream", "Content-Length": str(len(file_content))},
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(len(file_content)),
+                },
                 content=file_content,
             )
         return httpx.Response(404)

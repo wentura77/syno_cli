@@ -1,6 +1,7 @@
 """Клиент управления виртуальными машинами Synology Virtual Machine Manager (VMM)."""
 
 import json
+import logging
 from typing import Any, Optional
 
 from syno_cli.client.base import BaseSynoClient
@@ -12,6 +13,8 @@ from syno_cli.constants import (
     DEFAULT_VMM_RAM_MB,
     DEFAULT_VMM_VNIC_VIRTIO,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _match_cluster_item(
@@ -73,7 +76,7 @@ class SynoVmmClient:
             if isinstance(guests, list) and guests:
                 return list(guests)
         except Exception:
-            pass
+            logger.debug("Не удалось запросить список ВМ, используется резервный API.")
 
         data = await self.base.request(
             "SYNO.Virtualization.API.Guest",
@@ -123,7 +126,7 @@ class SynoVmmClient:
             if isinstance(images, list) and images:
                 return list(images)
         except Exception:
-            pass
+            logger.debug("Не удалось запросить образы, используется резервный API.")
 
         data = await self.base.request("SYNO.Virtualization.API.Guest.Image", "list", version=1)
         return list(data.get("images", []))
@@ -188,7 +191,7 @@ class SynoVmmClient:
             if isinstance(hosts, list) and hosts:
                 return str(hosts[0].get("host_id", "")), str(hosts[0].get("host_name", ""))
         except Exception:
-            pass
+            logger.debug("Не удалось определить основной хост VMM.")
         return "", ""
 
     async def _resolve_storage_repo(self, storage_name: Optional[str]) -> tuple[str, str]:
@@ -209,7 +212,7 @@ class SynoVmmClient:
                 target = _match_cluster_item(repos, storage_name, "repo_name", "repo_id")
                 return str(target.get("repo_id", "")), str(target.get("repo_name", ""))
         except Exception:
-            pass
+            logger.debug("Не удалось определить хранилище VMM.")
         return "", storage_name or ""
 
     async def _resolve_network_id(self, network: Optional[str]) -> str:
@@ -230,7 +233,7 @@ class SynoVmmClient:
                 target = _match_cluster_item(networks, network, "network_name", "network_id")
                 return str(target.get("network_id", ""))
         except Exception:
-            pass
+            logger.debug("Не удалось определить сеть VMM.")
         return ""
 
     async def create_guest(

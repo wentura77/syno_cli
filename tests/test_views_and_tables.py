@@ -233,7 +233,15 @@ def test_render_docker_tables_empty_and_populated() -> None:
     """Проверяет отрисовку таблиц контейнеров, образов, статистики, логов и проектов Docker."""
     out_containers = _capture_render(
         render_docker_containers,
-        [{"name": "redis", "image": "redis:alpine", "status": "running", "cpu_priority": 5, "memory": 1048576}],
+        [
+            {
+                "name": "redis",
+                "image": "redis:alpine",
+                "status": "running",
+                "cpu_priority": 5,
+                "memory": 1048576,
+            }
+        ],
     )
     assert "redis:alpine" in out_containers
 
@@ -283,9 +291,7 @@ def test_render_downloads_and_logs_and_vmm() -> None:
             },
         }
     ]
-    out_dl = _capture_render(
-        render_downloads, tasks, {"speed_download": 1024, "speed_upload": 512}
-    )
+    out_dl = _capture_render(render_downloads, tasks, {"speed_download": 1024, "speed_upload": 512})
     assert "ubuntu.iso" in out_dl
     assert "50.0%" in out_dl
 
@@ -304,7 +310,15 @@ def test_render_downloads_and_logs_and_vmm() -> None:
 
     out_guests = _capture_render(
         render_vmm_guests,
-        [{"guest_name": "win11", "guest_id": "vm-1", "status": "running", "vcpu_num": 4, "vram_size": 4096}],
+        [
+            {
+                "guest_name": "win11",
+                "guest_id": "vm-1",
+                "status": "running",
+                "vcpu_num": 4,
+                "vram_size": 4096,
+            }
+        ],
     )
     assert "win11" in out_guests
     assert "4096 MB" in out_guests
@@ -312,7 +326,15 @@ def test_render_downloads_and_logs_and_vmm() -> None:
     assert "нет зарегистрированных образов" in _capture_render(render_vmm_images, [])
     out_vmm_imgs = _capture_render(
         render_vmm_images,
-        [{"image_name": "debian12", "image_id": "img-1", "type": "iso", "status": "ready", "size": 1048576}],
+        [
+            {
+                "image_name": "debian12",
+                "image_id": "img-1",
+                "type": "iso",
+                "status": "ready",
+                "size": 1048576,
+            }
+        ],
     )
     assert "debian12" in out_vmm_imgs
     assert "ISO" in out_vmm_imgs
@@ -335,9 +357,7 @@ def test_render_docker_inspect_nested_dsm_structure() -> None:
             "memory_limit": 134217728,
             "enabled": True,
             "network_mode": "bridge",
-            "port_bindings": [
-                {"container_port": 3128, "host_port": 3128, "type": "tcp"}
-            ],
+            "port_bindings": [{"container_port": 3128, "host_port": 3128, "type": "tcp"}],
             "volume_bindings": [
                 {
                     "host_volume_file": "/Backup/Squid/home.conf",
@@ -401,9 +421,7 @@ def test_render_docker_inspect_fallback_details_only() -> None:
             "NetworkSettings": {
                 "IPAddress": "192.168.100.5",
                 "MacAddress": "02:11:22:33:44:55",
-                "Ports": {
-                    "6379/tcp": [{"HostIp": "0.0.0.0", "HostPort": "6379"}]
-                },
+                "Ports": {"6379/tcp": [{"HostIp": "0.0.0.0", "HostPort": "6379"}]},
             },
             "Mounts": [
                 {

@@ -15,14 +15,10 @@ def _parse_request_params(request: httpx.Request) -> dict[str, str]:
     """Извлекает параметры запроса из query и multipart/form-urlencoded тела."""
     params: dict[str, str] = {k: v for k, v in request.url.params.items()}
     if request.content:
-        try:
-            body = request.content.decode("utf-8", errors="ignore")
-            parsed = parse_qs(body)
-            for k, vals in parsed.items():
-                if vals:
-                    params[k] = vals[0]
-        except Exception:
-            pass
+        body = request.content.decode("utf-8")
+        for key, values in parse_qs(body).items():
+            if values:
+                params[key] = values[0]
     return params
 
 
@@ -219,9 +215,7 @@ async def test_download_station_get_statistic_fallback_aggregation(tmp_path: Pat
                 200,
                 json={
                     "success": True,
-                    "data": {
-                        "SYNO.DownloadStation.Task": {"path": "entry.cgi", "maxVersion": 1}
-                    },
+                    "data": {"SYNO.DownloadStation.Task": {"path": "entry.cgi", "maxVersion": 1}},
                 },
             )
 
