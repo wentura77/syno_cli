@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from syno_cli import ConfigurationError, DsmAuthError, SynoDSM, SynoSettings
+from syno_cli import ConfigurationError, DsmAuthError, NetworkPolicy, SynoDSM, SynoSettings
 from syno_cli.client.auth import parse_login
 from syno_cli.client.tls import create_ssl_context
 from syno_cli.commands.main import app
@@ -111,7 +111,7 @@ def test_cli_options_are_scoped(tmp_path: Path) -> None:
         ]:
             result = runner.invoke(app, [*flags, "docker", "ps", "--json"])
             assert result.exit_code == 0, result.output
-            factory.assert_called_with(ca_cert=ca, is_insecure=insecure)
+            factory.assert_called_with(ca_cert=ca, is_insecure=insecure, network=NetworkPolicy())
 
 
 async def test_redirect_is_not_followed(tmp_path: Path) -> None:

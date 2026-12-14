@@ -8,18 +8,19 @@ from syno_cli.client.protocol import ApiCall, Files, Parameters, parse_payload
 from syno_cli.client.tls import create_ssl_context
 from syno_cli.config import SynoSettings
 from syno_cli.constants import (
-    DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_TIMEOUT_SEC,
-    DSM_ERR_INVALID_SESSION,
     KEEPALIVE_EXPIRY_SEC,
     MAX_KEEPALIVE_CONNECTIONS,
 )
-from syno_cli.exceptions import DsmApiError
 from syno_cli.models.base import ApiResult
+from syno_cli.models.network import NetworkPolicy
 
 
 def create_client(
-    config: SynoSettings, transport: httpx.AsyncBaseTransport | None, is_insecure: bool
+    config: SynoSettings,
+    transport: httpx.AsyncBaseTransport | None,
+    is_insecure: bool,
+    network: NetworkPolicy = NetworkPolicy(),
 ) -> httpx.AsyncClient:
     """Создаёт HTTP-клиент DSM с ограничениями соединений и таймаутами.
 
@@ -27,6 +28,7 @@ def create_client(
         config: Проверенные настройки NAS.
         transport: Подменяемый транспорт HTTPX.
         is_insecure: Разрешено ли отключить проверку сертификата.
+        network: Таймауты подключения и ожидания данных в секундах.
 
     Returns:
         Клиент, который вызывающая сторона обязана закрыть через aclose.
@@ -40,7 +42,9 @@ def create_client(
     return httpx.AsyncClient(
         base_url=config.base_url,
         verify=context,
-        timeout=httpx.Timeout(DEFAULT_TIMEOUT_SEC, connect=DEFAULT_CONNECT_TIMEOUT_SEC),
+        timeout=httpx.Timeout(
+            DEFAULT_TIMEOUT_SEC, connect=network.connect_timeout, read=network.read_timeout
+        ),
         limits=httpx.Limits(
             max_keepalive_connections=MAX_KEEPALIVE_CONNECTIONS,
             keepalive_expiry=KEEPALIVE_EXPIRY_SEC,
@@ -72,7 +76,7 @@ def can_replay(files: Files | None) -> bool:
 async def send(
     client: httpx.AsyncClient,
     call: ApiCall,
-    params: Parameters,
+    fields: dict[str, str],
     http_method: str,
     files: Files | None,
     timeout: httpx.Timeout | None,
@@ -82,18 +86,17 @@ async def send(
     Args:
         client: Общий клиент HTTPX.
         call: Маршрут и текущая сессия.
-        params: Параметры вызова.
+        fields: Сериализованные параметры без служебных полей DSM.
         http_method: GET или POST.
         files: Части multipart для загрузки.
         timeout: Индивидуальные таймауты запроса.
 
     Raises:
-        DsmApiError: Сервер вернул ошибку или прервал GET.
+        DsmApiError: Отказ DSM или некорректный ответ.
         httpx.HTTPError: Ошибка HTTP или транспорта.
-        OSError: Исход POST неизвестен после обрыва соединения.
+        OSError: Системная ошибка ввода-вывода. Исход POST может быть неизвестен.
     """
     limit = timeout or client.timeout
-    fields = serialize(params)
     if http_method == "POST":
         form = fields if files else {**call.routing, **fields}
         response = await client.post(
@@ -105,13 +108,8 @@ async def send(
             timeout=limit,
         )
     else:
-        try:
-            response = await client.get(
-                call.path, params={**call.routing, **fields}, headers=call.headers, timeout=limit
-            )
-        except OSError:
-            raise DsmApiError(
-                DSM_ERR_INVALID_SESSION, call.api, "Сервер NAS разорвал соединение"
-            ) from None
+        response = await client.get(
+            call.path, params={**call.routing, **fields}, headers=call.headers, timeout=limit
+        )
     response.raise_for_status()
     return parse_payload(response.content, call.api)

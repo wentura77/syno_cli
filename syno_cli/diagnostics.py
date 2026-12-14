@@ -11,6 +11,7 @@ from syno_cli.client.auth import AUTH_API
 from syno_cli.client.transport import create_client
 from syno_cli.config import SynoSettings
 from syno_cli.exceptions import ConfigurationError
+from syno_cli.models.network import NetworkPolicy
 from syno_cli.models.profile import DEFAULT_PROFILE
 from syno_cli.profiles import resolve_settings
 
@@ -56,6 +57,7 @@ async def diagnose_connection(
     profile: str = DEFAULT_PROFILE,
     ca_cert: Path | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
+    network: NetworkPolicy = NetworkPolicy(),
 ) -> ConnectionReport:
     """Проверяет доступность DSM одним запросом SYNO.API.Info и возвращает отчёт.
 
@@ -63,6 +65,7 @@ async def diagnose_connection(
         profile: Имя NAS или default для настроек окружения и config.env.
         ca_cert: Дополнительный PEM-файл вместо CA из настроек.
         transport: Подменяемый транспорт HTTPX для автономных тестов.
+        network: Таймауты HTTPX. Диагностика всегда выполняется без повторов.
 
     Raises:
         ConfigurationError: Неверный профиль, адрес или параметры HTTPS.
@@ -70,7 +73,7 @@ async def diagnose_connection(
         httpx.HTTPError: Ошибка сети, TLS, HTTP или истёк срок проверки.
     """
     config = _settings(profile, ca_cert)
-    async with create_client(config, transport, is_insecure=False) as client:
+    async with create_client(config, transport, is_insecure=False, network=network) as client:
         try:
             async with asyncio.timeout(_DIAGNOSTIC_TIMEOUT_SEC):
                 api_map = await discovery.discover(client)

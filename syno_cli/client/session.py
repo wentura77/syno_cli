@@ -11,12 +11,15 @@ from pydantic import ValidationError
 
 from syno_cli.client import auth, discovery
 from syno_cli.client.protocol import ApiMap
+from syno_cli.client.retry import ReadRetries
 from syno_cli.config import DEFAULT_SESSION_FILE, SynoSettings
 from syno_cli.constants import SESSION_EXPIRED_CODES
 from syno_cli.exceptions import DsmApiError, DsmAuthError
+from syno_cli.models.network import NetworkPolicy
 from syno_cli.session_storage import BaseSessionStorage, get_session_storage, profile_session
 
 logger = logging.getLogger(__name__)
+_MISSING_DISCOVERY = frozenset({404, 405})
 _Result = TypeVar("_Result")
 
 
@@ -40,9 +43,11 @@ class SessionManager:
         config: SynoSettings,
         storage: BaseSessionStorage,
         is_insecure: bool,
+        network: NetworkPolicy,
     ) -> None:
         self._client = client
         self._config = config
+        self._network = network
         self.storage = storage
         self._scope = [config.base_url, config.user, is_insecure, str(config.ca_cert or "")]
         if config.profile_key:
@@ -84,7 +89,9 @@ class SessionManager:
 
     async def discover(self) -> ApiMap:
         """Обновляет карту API и возвращает её. Ошибки DSM и HTTP передаются вызывающему."""
-        self.api_map = await discovery.discover(self._client)
+        self.api_map = await ReadRetries(self._network.retries).run(
+            lambda: discovery.discover(self._client)
+        )
         self._has_discovered = True
         self._save()
         return self.api_map
@@ -94,8 +101,15 @@ class SessionManager:
             return
         try:
             await self.discover()
-        except (httpx.HTTPStatusError, DsmApiError, OSError):
-            # Старые версии DSM могут не предоставлять query.cgi.
+        except (httpx.HTTPStatusError, DsmApiError) as exc:
+            # При перегрузке или отказе прокси нельзя продолжать с отправкой пароля.
+            if isinstance(exc, DsmAuthError):
+                raise
+            if (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code not in _MISSING_DISCOVERY
+            ):
+                raise
             self._has_discovered = True
             logger.debug("Карта API недоступна, используются стандартные пути DSM.")
 

@@ -14,6 +14,7 @@ from syno_cli.client.file_station import SynoFileStationClient
 from syno_cli.client.logs import SynoLogsClient
 from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.config import SynoSettings
+from syno_cli.models.network import NetworkPolicy
 from syno_cli.profiles import resolve_settings
 from syno_cli.session_storage import BaseSessionStorage
 
@@ -55,6 +56,7 @@ class SynoDSM:
         ca_cert: Path | None = None,
         is_insecure: bool = False,
         storage: BaseSessionStorage | None = None,
+        network: NetworkPolicy = NetworkPolicy(),
     ) -> None:
         """Инициализирует фасадный клиент DSM.
 
@@ -71,6 +73,7 @@ class SynoDSM:
             profile: Имя профиля NAS. Без него используются обычные параметры SDK.
             ca_cert: Путь к файлу доверенных сертификатов CA (PEM).
             is_insecure: Отключить проверку сертификата только для этого клиента.
+            network: Таймауты HTTPX и лимит повторов чтения при временных сбоях.
             storage: Хранилище сессии, приоритетнее session_backend.
             transport: Кастомный HTTP-транспорт для тестирования.
         """
@@ -92,6 +95,7 @@ class SynoDSM:
         self.base = BaseSynoClient(
             config=cfg,
             storage=storage,
+            network=network,
             is_insecure=is_insecure,
             transport=transport,
             session_backend=session_backend,

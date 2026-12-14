@@ -12,8 +12,6 @@ import httpx
 
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.constants import (
-    DEFAULT_CONNECT_TIMEOUT_SEC,
-    DEFAULT_TIMEOUT_SEC,
     DSM_ERR_UNKNOWN,
     UPLOAD_POOL_TIMEOUT_SEC,
     UPLOAD_WRITE_TIMEOUT_SEC,
@@ -240,8 +238,8 @@ class SynoFileStationClient:
         use_ver = min(max_ver, 3) if "SYNO.FileStation.Upload" in self.base.api_map else 2
 
         upload_timeout = httpx.Timeout(
-            connect=DEFAULT_CONNECT_TIMEOUT_SEC,
-            read=DEFAULT_TIMEOUT_SEC,
+            connect=self.base.network.connect_timeout,
+            read=self.base.network.read_timeout,
             write=UPLOAD_WRITE_TIMEOUT_SEC,
             pool=UPLOAD_POOL_TIMEOUT_SEC,
         )

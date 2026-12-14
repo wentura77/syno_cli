@@ -7,12 +7,14 @@ import httpx
 
 from syno_cli.client import discovery, streaming
 from syno_cli.client.protocol import ApiCall, ApiData, ApiMap, Files, Parameters, require_object
+from syno_cli.client.retry import ReadRetries, can_retry_read
 from syno_cli.client.session import SessionManager, select_storage
-from syno_cli.client.transport import can_replay, create_client, send
+from syno_cli.client.transport import can_replay, create_client, send, serialize
 from syno_cli.config import SynoSettings
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.models.base import ApiResult
 from syno_cli.models.integrity import FileIntegrity
+from syno_cli.models.network import NetworkPolicy
 from syno_cli.profiles import resolve_settings
 from syno_cli.session_storage import BaseSessionStorage
 
@@ -29,6 +31,7 @@ class BaseSynoClient:
         profile: str | None = None,
         is_insecure: bool = False,
         storage: BaseSessionStorage | None = None,
+        network: NetworkPolicy = NetworkPolicy(),
     ) -> None:
         """Собирает клиент из настроек, транспорта и хранилища.
 
@@ -38,6 +41,7 @@ class BaseSynoClient:
             session_backend: Явно выбранный тип хранилища сессии.
             profile: Имя профиля DSM вместо config.
             is_insecure: Отключить проверку сертификата для этого клиента.
+            network: Таймауты HTTPX и лимит повторов чтения при временных сбоях.
             storage: Готовое хранилище с приоритетом над session_backend.
 
         Raises:
@@ -49,8 +53,9 @@ class BaseSynoClient:
         self.config.load_secured_credentials()
         self.config.require_connection()
         backend = storage if storage is not None else select_storage(self.config, session_backend)
-        self.client = create_client(self.config, transport, is_insecure)
-        self._session = SessionManager(self.client, self.config, backend, is_insecure)
+        self.network = network
+        self.client = create_client(self.config, transport, is_insecure, network)
+        self._session = SessionManager(self.client, self.config, backend, is_insecure, network)
 
     @property
     def storage(self) -> BaseSessionStorage:
@@ -129,6 +134,7 @@ class BaseSynoClient:
         Raises:
             DsmApiError: Отказ DSM или некорректный ответ.
             httpx.HTTPError: Ошибка HTTP или транспорта.
+            OSError: Сбой ввода-вывода.
             ValueError: Неподдерживаемый метод или файлы вне POST.
         """
         result = await self._request(
@@ -153,6 +159,7 @@ class BaseSynoClient:
         Raises:
             DsmApiError: Отказ DSM или некорректная структура ответа.
             httpx.HTTPError: Ошибка HTTP или транспорта.
+            OSError: Сбой ввода-вывода.
         """
         return await self._request(api_name, method, version, params, "POST", None, None, True)
 
@@ -171,13 +178,17 @@ class BaseSynoClient:
         if verb not in {"GET", "POST"} or (files and verb != "POST"):
             raise ValueError("Поддерживаются GET и POST, файлы передаются только через POST.")
 
+        # Повтор должен использовать те же значения, даже если вызывающий изменил список.
+        fields = serialize(params or {})
+        retries = ReadRetries(self.network.retries if can_retry_read(verb, api_name, method) else 0)
+
         async def invoke(sid: str) -> ApiResult:
             """Отправляет запрос с переданным SID и возвращает данные DSM."""
             path, detected = self.resolve_endpoint(api_name)
             call = ApiCall(
                 api_name, method, path, version if version is not None else detected, sid
             )
-            return await send(self.client, call, params or {}, verb, files, timeout)
+            return await retries.run(lambda: send(self.client, call, fields, verb, files, timeout))
 
         return await self._session.execute(invoke, retry_auth and can_replay(files))
 

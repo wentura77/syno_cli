@@ -3,7 +3,12 @@
 import typer
 
 from syno_cli.commands.common import CommandResult, cli_command, console
-from syno_cli.commands.connection import create_client, diagnostic_profile, selected_ca
+from syno_cli.commands.connection import (
+    create_client,
+    diagnostic_profile,
+    selected_ca,
+    selected_network,
+)
 from syno_cli.diagnostics import ConnectionReport, diagnose_connection
 from syno_cli.views.tables import render_storage_disks, render_system_status
 
@@ -33,7 +38,9 @@ async def cmd_doctor(
     Returns:
         Отчёт и функция вывода для терминала.
     """
-    report = await diagnose_connection(profile=diagnostic_profile(), ca_cert=selected_ca())
+    report = await diagnose_connection(
+        profile=diagnostic_profile(), ca_cert=selected_ca(), network=selected_network()
+    )
     return report, _render_diagnostics
 
 

@@ -180,42 +180,28 @@ async def test_syno_dsm_connection_error(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_syno_dsm_socket_os_error_and_reauth_failure(tmp_path: Path) -> None:
-    """Проверяет разрыв соединения (OSError), очистку сессии и выброс DsmApiError."""
-    from syno_cli.constants import DSM_ERR_INVALID_SESSION
-    from syno_cli.exceptions import DsmApiError
-
-    session_file = tmp_path / "oserr_session.json"
-    login_count = 0
+async def test_syno_dsm_socket_error_preserves_session(tmp_path: Path) -> None:
+    """Системная ошибка чтения не означает, что DSM отклонила текущий SID."""
+    calls: list[str] = []
 
     def socket_break_handler(request: httpx.Request) -> httpx.Response:
-        nonlocal login_count
-        api = request_params(request).get("api")
-        method = request_params(request).get("method")
+        method = request_params(request)["method"]
+        calls.append(method)
+        if method == "query":
+            return httpx.Response(200, json={"success": True, "data": {}})
+        if method == "login":
+            return httpx.Response(200, json={"success": True, "data": {"sid": "active"}})
+        raise OSError("connection lost")
 
-        if api == "SYNO.API.Auth" and method == "login":
-            login_count += 1
-            return httpx.Response(
-                200, json={"success": True, "data": {"sid": f"sid_{login_count}"}}
-            )
-
-        # Эмулируем внезапный разрыв TCP-соединения сервером NAS
-        raise OSError("Connection reset by peer")
-
-    transport = httpx.MockTransport(socket_break_handler)
-
-    with pytest.raises(DsmApiError) as exc_info:
-        async with SynoDSM(
-            host="broken-pipe-nas.local",
-            user="test",
-            password=token_urlsafe(),
-            session_file=session_file,
-            session_backend="file",
-            transport=transport,
-        ) as nas:
+    async with SynoDSM(
+        host="broken-pipe-nas.local",
+        user="test",
+        password=token_urlsafe(),
+        session_file=tmp_path / "oserr_session.json",
+        transport=httpx.MockTransport(socket_break_handler),
+    ) as nas:
+        with pytest.raises(OSError):
             await nas.files.list_shares()
-
-    # Проверяем, что была попытка повторного входа, сформирован код ошибки 119 и сессия очищена
-    assert exc_info.value.code == DSM_ERR_INVALID_SESSION
-    assert "разорвал соединение" in str(exc_info.value).lower()
+        assert nas.base.sid == "active"
+        assert calls == ["query", "login", "list_share"]
     assert nas.base.client.is_closed

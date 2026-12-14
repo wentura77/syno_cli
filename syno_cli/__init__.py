@@ -37,6 +37,7 @@ from syno_cli.models.health import (
     NasHealth,
 )
 from syno_cli.models.integrity import FileIntegrity
+from syno_cli.models.network import NetworkPolicy
 from syno_cli.models.profile import ConnectionProfile
 from syno_cli.models.vmm import ClusterResources, GuestPlan, GuestSpec, ResourceRef
 from syno_cli.monitoring import check_health
@@ -45,6 +46,7 @@ from syno_cli.vm_planning import plan_guest
 
 __all__ = [
     "SynoDSM",
+    "NetworkPolicy",
     "check_health",
     "HealthReport",
     "HealthThresholds",

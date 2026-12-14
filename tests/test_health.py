@@ -22,6 +22,7 @@ from syno_cli import (
     Limits,
     Metric,
     NasHealth,
+    NetworkPolicy,
     ProfileStore,
     SynoDSM,
     SynoSettings,
@@ -393,7 +394,9 @@ def test_cli_connection_options(tmp_path: Path) -> None:
         )
     assert result.exit_code == 3 and code not in result.output
     prompt.assert_called_once()
-    factory.assert_called_once_with(profile="office", ca_cert=ca, is_insecure=False, otp_code=code)
+    factory.assert_called_once_with(
+        profile="office", ca_cert=ca, is_insecure=False, otp_code=code, network=NetworkPolicy()
+    )
 
 
 async def test_sdk_missing_profile() -> None:

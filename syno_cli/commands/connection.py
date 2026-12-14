@@ -1,5 +1,6 @@
 """Параметры подключения на время одного вызова Typer."""
 
+import math
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -10,8 +11,17 @@ import typer
 from syno_cli.config import SynoSettings
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.facade import SynoDSM
+from syno_cli.models.network import MAX_READ_RETRIES, NetworkPolicy
 from syno_cli.models.profile import DEFAULT_PROFILE, profile_name
 from syno_cli.profiles import ProfileStore, resolve_settings
+
+_DEFAULT_NETWORK = NetworkPolicy()
+
+
+def _seconds(value: float) -> float:
+    if not math.isfinite(value) or value <= 0:
+        raise typer.BadParameter("Укажите положительное конечное число секунд.")
+    return value
 
 
 @dataclass(frozen=True)
@@ -22,6 +32,7 @@ class _Options:
     ca_cert: Path | None = None
     is_insecure: bool = False
     should_prompt_otp: bool = False
+    network: NetworkPolicy = _DEFAULT_NETWORK
 
     def selected(self) -> str:
         """Возвращает выбранное имя или вызывает ConfigurationError при неверном формате."""
@@ -48,13 +59,14 @@ class SelectedConnection:
     settings: SynoSettings = field(repr=False)
     is_insecure: bool
     should_prompt_otp: bool
+    network: NetworkPolicy = _DEFAULT_NETWORK
 
     def create_client(self) -> SynoDSM:
         """Создаёт клиент для показанного адреса. Неполные настройки вызывают ConfigurationError."""
         settings = self.settings.model_copy()
         if self.should_prompt_otp:
             settings.otp_code = _prompt_otp()
-        return SynoDSM(settings=settings, is_insecure=self.is_insecure)
+        return SynoDSM(settings=settings, is_insecure=self.is_insecure, network=self.network)
 
 
 def select_connection() -> SelectedConnection:
@@ -66,7 +78,9 @@ def select_connection() -> SelectedConnection:
     )
     if not settings.host:
         raise ConfigurationError("Укажите адрес NAS в SYNO_HOST или выполните syno_cli init.")
-    return SelectedConnection(profile, settings, options.is_insecure, options.should_prompt_otp)
+    return SelectedConnection(
+        profile, settings, options.is_insecure, options.should_prompt_otp, options.network
+    )
 
 
 def configure_connection(
@@ -78,18 +92,45 @@ def configure_connection(
     is_insecure: bool = typer.Option(
         False, "--insecure", help="Отключить проверку сертификата только для этого запуска."
     ),
+    retries: int = typer.Option(
+        _DEFAULT_NETWORK.retries,
+        "--retries",
+        min=0,
+        max=MAX_READ_RETRIES,
+        help="Повторы чтения при временных сбоях. 0 отключает их.",
+    ),
+    connect_timeout: float = typer.Option(
+        _DEFAULT_NETWORK.connect_timeout,
+        "--connect-timeout",
+        callback=_seconds,
+        help="Таймаут подключения в секундах.",
+    ),
+    read_timeout: float = typer.Option(
+        _DEFAULT_NETWORK.read_timeout,
+        "--read-timeout",
+        callback=_seconds,
+        help="Таймаут ожидания очередной порции данных в секундах.",
+    ),
     should_prompt_otp: bool = typer.Option(
         False, "--otp", help="Запросить одноразовый код DSM скрытым вводом."
     ),
 ) -> None:
     """Сохраняет профиль, параметры TLS и запрос OTP до закрытия контекста команды."""
-    token = _options.set(_Options(profile, ca_cert, is_insecure, should_prompt_otp))
+    network = NetworkPolicy(
+        retries=retries, connect_timeout=connect_timeout, read_timeout=read_timeout
+    )
+    token = _options.set(_Options(profile, ca_cert, is_insecure, should_prompt_otp, network))
     ctx.call_on_close(lambda: _options.reset(token))
 
 
 def selected_profile() -> str:
     """Возвращает имя из CLI, окружения или файла выбора. Неверное имя вызывает ConfigurationError."""
     return _options.get().selected()
+
+
+def selected_network() -> NetworkPolicy:
+    """Возвращает таймауты и лимит повторов для текущего вызова CLI."""
+    return _options.get().network
 
 
 def selected_ca() -> Path | None:
@@ -118,13 +159,20 @@ def create_client(ctx: typer.Context | None = None) -> SynoDSM:
         options = _Options(
             profile if isinstance(profile, str) else None,
             ca_cert if isinstance(ca_cert, Path) else None,
+            network=NetworkPolicy(retries=0),
         )
     name = options.selected()
     if name == DEFAULT_PROFILE and not options.should_prompt_otp:
-        return SynoDSM(ca_cert=options.ca_cert, is_insecure=options.is_insecure)
+        return SynoDSM(
+            ca_cert=options.ca_cert, is_insecure=options.is_insecure, network=options.network
+        )
     code = _prompt_otp() if options.should_prompt_otp else None
     return SynoDSM(
-        profile=name, ca_cert=options.ca_cert, is_insecure=options.is_insecure, otp_code=code
+        profile=name,
+        ca_cert=options.ca_cert,
+        is_insecure=options.is_insecure,
+        otp_code=code,
+        network=options.network,
     )
 
 
@@ -156,7 +204,11 @@ def health_factory() -> Callable[[str], SynoDSM]:
 
     def open_profile(name: str) -> SynoDSM:
         return SynoDSM(
-            profile=name, ca_cert=options.ca_cert, is_insecure=options.is_insecure, otp_code=code
+            profile=name,
+            ca_cert=options.ca_cert,
+            is_insecure=options.is_insecure,
+            otp_code=code,
+            network=options.network,
         )
 
     return open_profile
