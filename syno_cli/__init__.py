@@ -24,12 +24,30 @@ from syno_cli.exceptions import (
 from syno_cli.facade import SynoDSM
 from syno_cli.file_tree import download_directory, search_files, upload_directory
 from syno_cli.file_verification import verify_upload
+from syno_cli.models.health import (
+    HealthCheck,
+    HealthLevel,
+    HealthReport,
+    HealthThresholds,
+    Limits,
+    Metric,
+    NasHealth,
+)
 from syno_cli.models.integrity import FileIntegrity
 from syno_cli.models.profile import ConnectionProfile
+from syno_cli.monitoring import check_health
 from syno_cli.profiles import ProfileStore
 
 __all__ = [
     "SynoDSM",
+    "check_health",
+    "HealthReport",
+    "HealthThresholds",
+    "Limits",
+    "HealthLevel",
+    "HealthCheck",
+    "NasHealth",
+    "Metric",
     "ProfileStore",
     "ConnectionProfile",
     "ConnectionReport",

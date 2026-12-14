@@ -1,5 +1,6 @@
 """Параметры подключения на время одного вызова Typer."""
 
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -125,3 +126,37 @@ def create_client(ctx: typer.Context | None = None) -> SynoDSM:
     return SynoDSM(
         profile=name, ca_cert=options.ca_cert, is_insecure=options.is_insecure, otp_code=code
     )
+
+
+def health_targets(targets: list[str], is_all: bool) -> tuple[str, ...]:
+    """Выбирает NAS для health. Конфликтующие опции вызывают ConfigurationError."""
+    options = _options.get()
+    if not targets and not is_all:
+        return (options.selected(),)
+    if options.profile is not None or (targets and is_all):
+        raise ConfigurationError(
+            "Выберите один режим — --profile или SYNO_PROFILE, --target либо --all."
+        )
+    if options.should_prompt_otp or options.is_insecure or options.ca_cert:
+        raise ConfigurationError(
+            "Для --target и --all используйте настройки TLS и входа каждого профиля."
+        )
+    if not is_all:
+        return tuple(profile_name(name) for name in targets)
+    names = tuple(name for name in ProfileStore().names() if name != DEFAULT_PROFILE)
+    if not names:
+        raise ConfigurationError("Нет именованных профилей. Добавьте NAS через profile add.")
+    return names
+
+
+def health_factory() -> Callable[[str], SynoDSM]:
+    """Возвращает фабрику для health с TLS и разовым кодом одиночного запуска."""
+    options = _options.get()
+    code = _prompt_otp() if options.should_prompt_otp else None
+
+    def open_profile(name: str) -> SynoDSM:
+        return SynoDSM(
+            profile=name, ca_cert=options.ca_cert, is_insecure=options.is_insecure, otp_code=code
+        )
+
+    return open_profile

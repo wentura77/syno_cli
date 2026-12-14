@@ -12,6 +12,7 @@ class SystemInfo(DsmModel):
     firmware_ver: str | None = None
     version_string: str | None = None
     sys_temp: int | float | str | None = None
+    cpu_temp: int | float | str | None = None
     up_time: int | str = 0
 
 
@@ -70,6 +71,8 @@ class StorageUnit(DsmModel):
     raid_type: str | None = None
     device_type: str | None = None
     size: Capacity | Count | None = None
+    size_total: Count | None = None
+    size_used: Count | None = None
 
 
 class StorageInfo(DsmModel):

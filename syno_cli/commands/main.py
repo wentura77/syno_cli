@@ -7,6 +7,7 @@ from syno_cli.commands.connection import configure_connection
 from syno_cli.commands.docker_cmd import docker_app
 from syno_cli.commands.download_cmd import download_app
 from syno_cli.commands.files_cmd import files_app
+from syno_cli.commands.health_cmd import health
 from syno_cli.commands.logs_cmd import logs_app
 from syno_cli.commands.profile_cmd import profile_app
 from syno_cli.commands.system_cmd import register_system_commands
@@ -23,6 +24,7 @@ app = typer.Typer(
 # Системные команды верхнего уровня: status, storage
 register_system_commands(app)
 app.command("init")(initialize)
+app.command("health", help="Проверить температуру, диски, SMART, RAID и заполнение томов.")(health)
 
 # Подгруппы команд
 app.add_typer(auth_app, name="auth")
