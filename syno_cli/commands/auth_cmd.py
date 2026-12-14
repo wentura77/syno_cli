@@ -5,6 +5,7 @@ from pathlib import Path
 import typer
 
 from syno_cli.commands.common import console, local_command
+from syno_cli.commands.connection import selected_ca, selected_profile
 from syno_cli.config import USER_CACHE_DIR, USER_CONFIG_DIR, USER_CONFIG_FILE, SynoSettings
 from syno_cli.config_file import create_config_file
 from syno_cli.constants import DEFAULT_HTTPS_PORT
@@ -15,6 +16,9 @@ from syno_cli.credential_storage import (
     save_credentials_to_keyring,
 )
 from syno_cli.exceptions import ConfigurationError
+from syno_cli.models.profile import DEFAULT_PROFILE
+from syno_cli.profile_access import clear_access, store_access
+from syno_cli.profiles import ProfileStore
 from syno_cli.session_storage import get_session_storage
 
 auth_app = typer.Typer(
@@ -37,8 +41,8 @@ def auth_store(
         confirmation_prompt=True,
         help="Пароль пользователя DSM (скрытый ввод)",
     ),
-    backend: str = typer.Option(
-        "file",
+    backend: str | None = typer.Option(
+        None,
         "--backend",
         "-b",
         help="Бэкенд хранения: 'file' (шифрование с привязкой к ПК) или 'keyring' (связка ключей)",
@@ -51,10 +55,15 @@ def auth_store(
         password: Пароль пользователя (скрытый ввод).
         backend: Целевой бэкенд хранения (`'file'` или `'keyring'`).
     """
-    target = backend.strip().lower()
+    target = backend.strip().lower() if backend is not None else None
     if not username.strip() or not password:
         raise ConfigurationError("Укажите имя пользователя и непустой пароль.")
-    if target not in {"file", "keyring"}:
+    name = selected_profile()
+    if name != DEFAULT_PROFILE:
+        store_access(ProfileStore().settings(name), username, password, target)
+        console.print(f"Учётные данные сохранены для профиля {name}.")
+        return
+    if target not in {None, "file", "keyring"}:
         raise ConfigurationError("Выберите хранилище file или keyring.")
     if target == "keyring":
         save_credentials_to_keyring(username, password)
@@ -74,7 +83,12 @@ def auth_store(
 @auth_app.command("clear")
 @local_command
 def auth_clear() -> None:
-    """Удалить все сохраненные пароли и очистить зашифрованный кэш сессии."""
+    """Удалить сохранённый пароль и кэш сессии выбранного профиля."""
+    name = selected_profile()
+    if name != DEFAULT_PROFILE:
+        clear_access(ProfileStore().settings(name))
+        console.print(f"Пароль и кэш сессии профиля {name} удалены.")
+        return
     settings = SynoSettings()
     cred_path = Path(settings.credentials_file)
     clear_stored_credentials(cred_path)
@@ -91,8 +105,24 @@ def auth_clear() -> None:
 @auth_app.command("status")
 @local_command
 def auth_status() -> None:
-    """Отобразить пользовательские пути platformdirs и статус зашифрованных данных."""
-    settings = SynoSettings()
+    """Отобразить настройки и наличие пароля выбранного профиля."""
+    name = selected_profile()
+    if name != DEFAULT_PROFILE:
+        config = ProfileStore().settings(name)
+        credentials = get_credentials(
+            config.session_backend, config.credentials_file, profile_key=config.profile_key
+        )
+        console.print(f"Профиль: {name}\nАдрес NAS: {config.base_url}", markup=False)
+        console.print(
+            f"Хранилище: {config.session_backend}\nCA: {config.ca_cert or 'системные'}",
+            markup=False,
+        )
+        console.print(f"Пароль в хранилище: {'да' if credentials else 'нет'}")
+        return
+    _default_status(SynoSettings())
+
+
+def _default_status(settings: SynoSettings) -> None:
     cred_path = Path(settings.credentials_file)
     session_path = Path(settings.session_file)
     has_creds = get_credentials(settings.session_backend, cred_path) is not None
@@ -127,5 +157,10 @@ def initialize(
         host: Имя сервера или IP-адрес.
         port: Порт DSM для подключения по HTTPS.
     """
+    name = selected_profile()
+    if name != DEFAULT_PROFILE:
+        ProfileStore().create(name, host, port, "file", selected_ca())
+        console.print(f"Профиль {name} создан. Выполните syno_cli --profile {name} auth store.")
+        return
     create_config_file(USER_CONFIG_FILE, host, port)
     console.print("Создан config.env. Для сохранения учётных данных выполните syno_cli auth store.")

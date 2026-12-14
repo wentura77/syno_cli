@@ -19,9 +19,13 @@ from syno_cli.exceptions import (
     DsmUnsupportedApiError,
 )
 from syno_cli.facade import SynoDSM
+from syno_cli.models.profile import ConnectionProfile
+from syno_cli.profiles import ProfileStore
 
 __all__ = [
     "SynoDSM",
+    "ProfileStore",
+    "ConnectionProfile",
     "BaseSynoClient",
     "SynoCoreClient",
     "SynoFileStationClient",

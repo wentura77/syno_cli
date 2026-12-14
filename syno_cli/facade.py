@@ -14,6 +14,7 @@ from syno_cli.client.file_station import SynoFileStationClient
 from syno_cli.client.logs import SynoLogsClient
 from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.config import SynoSettings
+from syno_cli.profiles import resolve_settings
 from syno_cli.session_storage import BaseSessionStorage
 
 
@@ -50,6 +51,7 @@ class SynoDSM:
         settings: Optional[SynoSettings] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
         *,
+        profile: str | None = None,
         ca_cert: Path | None = None,
         is_insecure: bool = False,
         storage: BaseSessionStorage | None = None,
@@ -66,30 +68,26 @@ class SynoDSM:
             session_file: Путь к файлу кэша сессии.
             session_backend: Бэкенд хранения сессии (`'file'`, `'keyring'`, `'auto'`).
             settings: Готовый экземпляр `SynoSettings`.
+            profile: Имя профиля NAS. Без него используются обычные параметры SDK.
             ca_cert: Путь к файлу доверенных сертификатов CA (PEM).
             is_insecure: Отключить проверку сертификата только для этого клиента.
             storage: Хранилище сессии, приоритетнее session_backend.
             transport: Кастомный HTTP-транспорт для тестирования.
         """
-        if settings is not None:
-            cfg = settings if ca_cert is None else settings.model_copy(update={"ca_cert": ca_cert})
-        else:
-            overrides: dict[str, str | int | bool | Path] = {
-                k: v
-                for k, v in {
-                    "host": host,
-                    "ca_cert": ca_cert,
-                    "port": port,
-                    "user": user,
-                    "password": password,
-                    "secure": secure,
-                    "otp_code": otp_code,
-                    "session_file": session_file,
-                    "session_backend": session_backend,
-                }.items()
-                if v is not None
-            }
-            cfg = SynoSettings.model_validate(overrides)
+        options: dict[str, str | int | bool | Path | None] = {
+            "host": host,
+            "ca_cert": ca_cert,
+            "port": port,
+            "user": user,
+            "password": password,
+            "secure": secure,
+            "otp_code": otp_code,
+            "session_file": session_file,
+            "session_backend": session_backend,
+        }
+        cfg = resolve_settings(
+            profile, settings, {k: v for k, v in options.items() if v is not None}
+        )
 
         self.base = BaseSynoClient(
             config=cfg,

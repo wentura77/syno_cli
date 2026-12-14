@@ -1,16 +1,15 @@
 """Модуль конфигурации подключения к Synology NAS с поддержкой platformdirs и шифрования."""
 
-import re
-from ipaddress import IPv6Address
 from pathlib import Path
 from typing import Literal, Optional
 
 from platformdirs import user_cache_dir, user_config_dir
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from syno_cli.constants import DEFAULT_HTTPS_PORT
 from syno_cli.exceptions import ConfigurationError
+from syno_cli.models.profile import parse_host
 
 APP_NAME: str = "syno-cli"
 
@@ -67,24 +66,12 @@ class SynoSettings(BaseSettings):
         validate_assignment=True,
     )
 
-    @field_validator("host")
-    @classmethod
-    def _parse_host(cls, value: str) -> str:
-        host = value.strip()
-        if not host:
-            return ""
-        if ":" in host:
-            try:
-                address = host[1:-1] if host.startswith("[") and host.endswith("]") else host
-                if "%" in address:
-                    raise ValueError
-                return f"[{IPv6Address(address)}]"
-            except ValueError:
-                raise ValueError("Укажите IPv6 без схемы, порта или зоны.") from None
-        name = host.encode("idna").decode("ascii")
-        if not re.fullmatch(r"[a-zA-Z0-9._-]+", name) or not name.strip("."):
-            raise ValueError("Укажите только DNS-имя или IP-адрес NAS.")
-        return name
+    _parse_host = field_validator("host")(parse_host)
+
+    @property
+    def profile_key(self) -> str | None:
+        """Возвращает None для прежнего общего хранилища."""
+        return None
 
     def require_connection(self) -> None:
         """Проверяет параметры до обращения к сети.
@@ -95,6 +82,10 @@ class SynoSettings(BaseSettings):
         if not self.host:
             raise ConfigurationError("Укажите адрес NAS в SYNO_HOST.")
         if not self.user.strip() or not self.password:
+            if self.profile_key:
+                raise ConfigurationError(
+                    "Сохраните учётные данные выбранного профиля через auth store."
+                )
             raise ConfigurationError(
                 "Укажите SYNO_USER и SYNO_PASSWORD или выполните syno_cli auth store."
             )
@@ -117,9 +108,38 @@ class SynoSettings(BaseSettings):
             return
         from syno_cli.credential_storage import get_credentials
 
-        creds = get_credentials(self.session_backend, self.credentials_file)
+        if self.profile_key:
+            creds = get_credentials(
+                self.session_backend, self.credentials_file, profile_key=self.profile_key
+            )
+        else:
+            creds = get_credentials(self.session_backend, self.credentials_file)
         if creds and (not self.user or self.user == creds[0]):
             self.user, self.password = creds
+
+
+class ProfileSettings(SynoSettings):
+    """Настройки именованного NAS только из параметров профиля и аргументов SDK."""
+
+    model_config = SettingsConfigDict(env_file=None)
+    storage_key: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
+
+    @property
+    def profile_key(self) -> str:
+        """Возвращает ключ изолированного хранилища профиля."""
+        return self.storage_key
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Исключает глобальные источники, чтобы не передать пароль другого NAS."""
+        return (init_settings,)
 
 
 def __getattr__(name: str) -> SynoSettings:

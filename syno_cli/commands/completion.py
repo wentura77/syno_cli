@@ -1,7 +1,8 @@
 """Хелперы динамического автодополнения путей Synology NAS в шелле."""
 
 import asyncio
-from typing import Any
+
+import typer
 
 from syno_cli.commands.connection import create_client
 
@@ -38,7 +39,7 @@ def _build_suggestion_path(parent_dir: str, name: str, is_dir: bool) -> str:
     return f"{base_path}/" if is_dir else base_path
 
 
-def complete_remote_path(ctx: Any, args: Any, incomplete: str) -> list[str]:
+def complete_remote_path(ctx: typer.Context | None, args: list[str], incomplete: str) -> list[str]:
     """Динамически запрашивает пути с Synology NAS для автодополнения по Tab.
 
     Args:
@@ -49,12 +50,12 @@ def complete_remote_path(ctx: Any, args: Any, incomplete: str) -> list[str]:
     Returns:
         list[str]: Список подходящих путей на NAS.
     """
-    _ = ctx, args
+    _ = args
     parent_dir, prefix = _split_incomplete_path(incomplete)
     prefix_lower = prefix.lower()
 
     async def _fetch() -> list[str]:
-        async with create_client() as nas:
+        async with create_client(ctx) as nas:
             items = await nas.files.list_dir(parent_dir)
             return [
                 _build_suggestion_path(
@@ -70,13 +71,15 @@ def complete_remote_path(ctx: Any, args: Any, incomplete: str) -> list[str]:
         return []
 
 
-def complete_container_names(ctx: Any, args: Any, incomplete: str) -> list[str]:
+def complete_container_names(
+    ctx: typer.Context | None, args: list[str], incomplete: str
+) -> list[str]:
     """Динамически запрашивает имена Docker-контейнеров с Synology NAS для Tab-дополнения."""
-    _ = ctx, args
+    _ = args
     prefix_lower = incomplete.lower().lstrip("/")
 
     async def _fetch() -> list[str]:
-        async with create_client() as nas:
+        async with create_client(ctx) as nas:
             containers = await nas.docker.list_containers()
             names: list[str] = []
             for c in containers:

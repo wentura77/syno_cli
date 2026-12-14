@@ -7,6 +7,7 @@ from functools import wraps
 from typing import Any, Callable, Coroutine, Optional, ParamSpec, TypeAlias, TypeVar
 
 import httpx
+from keyring.errors import KeyringError
 from pydantic import BaseModel, ValidationError
 from rich.console import Console
 
@@ -90,6 +91,12 @@ def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
         if isinstance(exc, DsmBatchError):
             detail = f"Задачи Download Station с ошибками — {exc.failed_count}."
         exit_code = int(ExitCode.AUTH_ERROR if is_auth_error else ExitCode.API_ERROR)
+    elif isinstance(exc, KeyringError):
+        error_type, detail = (
+            "ConfigurationError",
+            "Системная связка ключей недоступна. Проверьте keyring.",
+        )
+        exit_code = int(ExitCode.VALIDATION_ERROR)
     elif isinstance(exc, ConfigurationError):
         error_type, detail = "ConfigurationError", str(exc)
         exit_code = int(ExitCode.VALIDATION_ERROR)
@@ -172,6 +179,6 @@ def local_command(func: Callable[_Params, None]) -> Callable[_Params, None]:
         try:
             func(*args, **kwargs)
         except Exception as exc:
-            sys.exit(_handle_cli_exception(exc, json_output=False))
+            sys.exit(_handle_cli_exception(exc, json_output=bool(kwargs.get("json_output", False))))
 
     return wrapper

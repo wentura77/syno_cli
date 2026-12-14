@@ -30,8 +30,8 @@ from keyring.errors import KeyringError
 from syno_cli.constants import (
     PBKDF2_ITERATIONS,
     PBKDF2_KEY_LENGTH,
-    SECURE_FILE_PERMISSIONS,
 )
+from syno_cli.private_files import replace_private
 
 logger = logging.getLogger(__name__)
 
@@ -204,12 +204,10 @@ class EncryptedFileStorage(BaseSessionStorage):
         if not session_data:
             return
         try:
-            self.file_path.parent.mkdir(parents=True, exist_ok=True)
             cipher = get_host_cipher()
             raw_json = json.dumps(session_data, indent=2)
             encrypted = cipher.encrypt(raw_json.encode("utf-8")).decode("utf-8")
-            self.file_path.write_text(encrypted, encoding="utf-8")
-            self.file_path.chmod(SECURE_FILE_PERMISSIONS)
+            replace_private(self.file_path, encrypted)
         except Exception as exc:
             logger.warning(
                 "Не удалось сохранить зашифрованный файл сессии (%s)", type(exc).__name__
@@ -276,6 +274,18 @@ class KeyringStorage(BaseSessionStorage):
             keyring.delete_password(self.service_name, self.session_key)
         except Exception as exc:
             logger.debug("Запись сессии в keyring не удалена (%s)", type(exc).__name__)
+
+
+def profile_session(key: str) -> KeyringStorage:
+    """Возвращает отдельное хранилище SID по ключу именованного профиля."""
+    return KeyringStorage(service_name=f"syno_cli.{key}")
+
+
+def clear_profile_session(key: str) -> None:
+    """Удаляет SID профиля из keyring, передавая ошибки службы вызывающему."""
+    storage = profile_session(key)
+    if keyring.get_password(storage.service_name, storage.session_key) is not None:
+        keyring.delete_password(storage.service_name, storage.session_key)
 
 
 def is_keyring_available() -> bool:

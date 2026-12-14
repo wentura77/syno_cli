@@ -10,7 +10,9 @@ from syno_cli.client.protocol import ApiCall, ApiData, ApiMap, Files, Parameters
 from syno_cli.client.session import SessionManager, select_storage
 from syno_cli.client.transport import can_replay, create_client, send
 from syno_cli.config import SynoSettings
+from syno_cli.exceptions import ConfigurationError
 from syno_cli.models.base import ApiResult
+from syno_cli.profiles import resolve_settings
 from syno_cli.session_storage import BaseSessionStorage
 
 
@@ -23,6 +25,7 @@ class BaseSynoClient:
         transport: httpx.AsyncBaseTransport | None = None,
         session_backend: str | None = None,
         *,
+        profile: str | None = None,
         is_insecure: bool = False,
         storage: BaseSessionStorage | None = None,
     ) -> None:
@@ -32,13 +35,16 @@ class BaseSynoClient:
             config: Конфигурация NAS или настройки из окружения.
             transport: Транспорт HTTPX для всех подсистем.
             session_backend: Явно выбранный тип хранилища сессии.
+            profile: Имя профиля DSM вместо config.
             is_insecure: Отключить проверку сертификата для этого клиента.
             storage: Готовое хранилище с приоритетом над session_backend.
 
         Raises:
             ConfigurationError: Неполные параметры подключения или неверные настройки TLS.
         """
-        self.config = (config or SynoSettings()).model_copy()
+        self.config = resolve_settings(profile, config, {}).model_copy()
+        if self.config.profile_key and session_backend not in {None, self.config.session_backend}:
+            raise ConfigurationError("Хранилище сессии задано профилем.")
         self.config.load_secured_credentials()
         self.config.require_connection()
         backend = storage if storage is not None else select_storage(self.config, session_backend)

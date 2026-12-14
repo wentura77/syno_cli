@@ -14,7 +14,7 @@ from syno_cli.client.protocol import ApiMap
 from syno_cli.config import DEFAULT_SESSION_FILE, SynoSettings
 from syno_cli.constants import SESSION_EXPIRED_CODES
 from syno_cli.exceptions import DsmApiError, DsmAuthError
-from syno_cli.session_storage import BaseSessionStorage, get_session_storage
+from syno_cli.session_storage import BaseSessionStorage, get_session_storage, profile_session
 
 logger = logging.getLogger(__name__)
 _Result = TypeVar("_Result")
@@ -22,6 +22,10 @@ _Result = TypeVar("_Result")
 
 def select_storage(config: SynoSettings, backend: str | None) -> BaseSessionStorage:
     """Выбирает хранилище по явному backend, пути кэша и настройкам клиента."""
+    if config.profile_key:
+        if config.session_backend == "keyring":
+            return profile_session(config.profile_key)
+        return get_session_storage("file", config.session_file)
     if backend is None:
         backend = "file" if config.session_file != DEFAULT_SESSION_FILE else config.session_backend
     return get_session_storage(backend=backend, file_path=config.session_file)
@@ -41,6 +45,8 @@ class SessionManager:
         self._config = config
         self.storage = storage
         self._scope = [config.base_url, config.user, is_insecure, str(config.ca_cert or "")]
+        if config.profile_key:
+            self._scope.append(config.profile_key)
         self._lock = asyncio.Lock()
         self.sid: str | None = None
         self.api_map: ApiMap = {}

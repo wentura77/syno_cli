@@ -8,6 +8,7 @@ from syno_cli.commands.docker_cmd import docker_app
 from syno_cli.commands.download_cmd import download_app
 from syno_cli.commands.files_cmd import files_app
 from syno_cli.commands.logs_cmd import logs_app
+from syno_cli.commands.profile_cmd import profile_app
 from syno_cli.commands.system_cmd import register_system_commands
 from syno_cli.commands.vm_cmd import vm_app
 
@@ -25,6 +26,7 @@ app.command("init")(initialize)
 
 # Подгруппы команд
 app.add_typer(auth_app, name="auth")
+app.add_typer(profile_app, name="profile")
 app.add_typer(docker_app, name="docker")
 app.add_typer(logs_app, name="logs")
 app.add_typer(vm_app, name="vm")
