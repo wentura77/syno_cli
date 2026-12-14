@@ -1,7 +1,10 @@
 """Клиент управления файловой системой на томах хранилища через File Station API."""
 
+import asyncio
 import io
 import json
+import math
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import IO, Callable, Optional
 
@@ -11,12 +14,30 @@ from syno_cli.client.base import BaseSynoClient
 from syno_cli.constants import (
     DEFAULT_CONNECT_TIMEOUT_SEC,
     DEFAULT_TIMEOUT_SEC,
+    DSM_ERR_UNKNOWN,
     UPLOAD_POOL_TIMEOUT_SEC,
     UPLOAD_WRITE_TIMEOUT_SEC,
 )
+from syno_cli.exceptions import ConfigurationError, CopyTimeoutError, DsmApiError
 from syno_cli.models.base import ApiData
 from syno_cli.models.deletion import deletion_path
-from syno_cli.models.files import CopyStatus, FileEntry, SharingResult
+from syno_cli.models.file_paths import file_name, sharing_id, transfer_paths
+from syno_cli.models.file_paths import remote_path as checked_path
+from syno_cli.models.files import (
+    CopyStatus,
+    CopyTask,
+    DirectoryEntry,
+    DirectoryPage,
+    FileEntry,
+    LinkInfo,
+    SharingResult,
+)
+from syno_cli.models.integrity import FileIntegrity
+
+_PAGE_SIZE = 200
+_COPY_API = "SYNO.FileStation.CopyMove"
+_SHARING_API = "SYNO.FileStation.Sharing"
+_LIST_API = "SYNO.FileStation.List"
 
 
 class _ProgressFileReader(io.BufferedReader):
@@ -131,6 +152,49 @@ class SynoFileStationClient:
         )
         return FileEntry.read_many(data.get("files", []))
 
+    async def iter_entries(self, folder_path: str) -> AsyncGenerator[DirectoryEntry, None]:
+        """Читает каталог страницами. Неверный ответ или сбой пагинации вызывает DsmApiError."""
+        folder = checked_path(folder_path)
+        offset = 0
+        while True:
+            data = await self.base.request(
+                _LIST_API,
+                "list",
+                version=2,
+                params={
+                    "folder_path": folder,
+                    "additional": ["size"],
+                    "offset": offset,
+                    "limit": _PAGE_SIZE,
+                    "sort_by": "name",
+                    "sort_direction": "asc",
+                },
+            )
+            page = DirectoryPage.read(data)
+            if page.offset not in (None, offset) or len(page.files) > _PAGE_SIZE:
+                raise DsmApiError(DSM_ERR_UNKNOWN, _LIST_API, "Неверное смещение страницы")
+            for item in page.files:
+                yield item
+            offset += len(page.files)
+            if page.total is None:
+                if len(page.files) == _PAGE_SIZE:
+                    raise DsmApiError(DSM_ERR_UNKNOWN, _LIST_API, "Неизвестен конец списка")
+                return
+            if offset >= page.total:
+                return
+            if not page.files:
+                raise DsmApiError(DSM_ERR_UNKNOWN, _LIST_API, "Неполный список файлов")
+
+    async def rename(self, path: str, new_name: str) -> ApiData:
+        """Переименовывает объект на месте. Ошибки пути вызывают ConfigurationError, DSM — DsmApiError."""
+        return await self.base.request(
+            "SYNO.FileStation.Rename",
+            "rename",
+            version=2,
+            params={"path": [checked_path(path, allow_root=False)], "name": [file_name(new_name)]},
+            http_method="POST",
+        )
+
     async def mkdir(self, folder_path: str, name: str) -> ApiData:
         """Создает новую папку внутри указанного каталога.
 
@@ -204,12 +268,15 @@ class SynoFileStationClient:
         remote_path: str,
         local_dest_path: Path,
         progress_callback: Optional[Callable[[int, int], None]] = None,
+        *,
+        integrity: FileIntegrity = FileIntegrity(),
     ) -> Path:
         """Скачивает файл с сетевого хранилища Synology NAS на локальный компьютер.
 
         Args:
             remote_path: Полный путь к файлу в File Station.
             local_dest_path: Локальный путь к файлу или папке назначения.
+            integrity: Проверки размера и SHA-256 перед заменой файла.
             progress_callback: Коллбэк прогресса `(downloaded_bytes, total_bytes)`.
 
         Returns:
@@ -237,6 +304,7 @@ class SynoFileStationClient:
             target_file=target_file,
             default_version=2,
             progress_callback=progress_callback,
+            integrity=integrity,
         )
 
     async def delete_path(self, path: str) -> ApiData:
@@ -260,30 +328,64 @@ class SynoFileStationClient:
         )
 
     async def copy_or_move(
-        self, src_path: str, dest_folder_path: str, remove_src: bool = False
+        self,
+        src_path: str,
+        dest_folder_path: str,
+        remove_src: bool = False,
+        *,
+        overwrite: bool = True,
     ) -> ApiData:
         """Запускает операцию копирования или перемещения файла/директории.
 
         Args:
             src_path: Исходный путь к файлу или папке.
             dest_folder_path: Целевая папка назначения.
+            overwrite: Разрешить перезапись. По умолчанию сохраняется поведение SDK.
             remove_src: Если `True` — выполняет перемещение (`mv`), иначе копирование (`cp`).
 
         Returns:
             ApiData: Идентификатор задачи копирования/перемещения.
         """
-        return await self.base.request(
-            "SYNO.FileStation.CopyMove",
+        task = await self.start_copy_move(
+            src_path, dest_folder_path, remove_src=remove_src, overwrite=overwrite
+        )
+        return task.as_data()
+
+    async def start_copy_move(
+        self,
+        src_path: str,
+        dest_folder_path: str,
+        *,
+        remove_src: bool = False,
+        overwrite: bool = False,
+    ) -> CopyTask:
+        """Запускает CopyMove и возвращает проверенный ID задачи.
+
+        Args:
+            src_path: Файл или каталог на NAS.
+            dest_folder_path: Целевая папка на том же NAS.
+            remove_src: Переместить объект.
+            overwrite: Разрешить перезапись файлов.
+
+        Raises:
+            ConfigurationError: Защищённый или неоднозначный путь.
+            DsmApiError: Отказ DSM или некорректный ID.
+        """
+        source, destination = transfer_paths(src_path, dest_folder_path, is_move=remove_src)
+        data = await self.base.request(
+            _COPY_API,
             "start",
             version=3,
             params={
-                "path": [_normalize_remote_path(src_path)],
-                "dest_folder_path": _normalize_remote_path(dest_folder_path),
-                "overwrite": True,
+                "path": [source],
+                "dest_folder_path": destination,
+                "overwrite": overwrite,
                 "remove_src": remove_src,
             },
             http_method="POST",
         )
+
+        return CopyTask.read(data)
 
     async def create_sharing_link(
         self,
@@ -307,7 +409,7 @@ class SynoFileStationClient:
         if date_expired:
             params["date_expired"] = date_expired
         data = await self.base.request(
-            "SYNO.FileStation.Sharing",
+            _SHARING_API,
             "create",
             version=3,
             params=params,
@@ -315,6 +417,25 @@ class SynoFileStationClient:
         )
 
         return SharingResult.read(data).as_data()
+
+    async def sharing_links(self, offset: int = 0, limit: int = _PAGE_SIZE) -> list[LinkInfo]:
+        """Возвращает страницу ссылок от offset. Ошибки диапазона или ответа вызывают ConfigurationError или DsmApiError."""
+        if offset < 0 or limit < 1:
+            raise ConfigurationError("Проверьте смещение и размер страницы ссылок.")
+        data = await self.base.request(
+            _SHARING_API, "list", version=3, params={"offset": offset, "limit": limit}
+        )
+        return LinkInfo.read_many(data.get("links"))
+
+    async def revoke_link(self, link_id: str) -> ApiData:
+        """Отзывает ссылку по одному ID. Ошибка ID вызывает ConfigurationError, отказ DSM — DsmApiError."""
+        return await self.base.request(
+            _SHARING_API,
+            "delete",
+            version=3,
+            params={"id": sharing_id(link_id)},
+            http_method="POST",
+        )
 
     async def get_copy_move_status(self, taskid: str) -> ApiData:
         """Запрашивает статус выполнения асинхронной задачи копирования или перемещения.
@@ -330,14 +451,21 @@ class SynoFileStationClient:
     async def copy_status(self, taskid: str) -> CopyStatus:
         """Возвращает состояние задачи по ID или вызывает DsmApiError при неверном ответе."""
         data = await self.base.request(
-            "SYNO.FileStation.CopyMove",
+            _COPY_API,
             "status",
             version=3,
-            params={"taskid": f'"{taskid}"'},
+            params={"taskid": json.dumps(CopyTask(taskid=taskid).taskid)},
             http_method="GET",
         )
 
-        return CopyStatus.read(data)
+        status = CopyStatus.read(data)
+        if status.taskid is not None and status.taskid != taskid:
+            raise DsmApiError(DSM_ERR_UNKNOWN, _COPY_API, "Получен статус другой задачи")
+        if status.error or status.errors:
+            raise DsmApiError(status.error or status.errors[0].code, _COPY_API)
+        if not status.is_successful:
+            raise DsmApiError(DSM_ERR_UNKNOWN, _COPY_API)
+        return status
 
     async def wait_copy_move(
         self,
@@ -359,14 +487,15 @@ class SynoFileStationClient:
             TimeoutError: Если операция не завершилась за отведенное время.
             DsmApiError: Если статус задачи сообщает об ошибке выполнения.
         """
-        import asyncio
-        import time
-
-        start_time = time.monotonic()
-        while True:
-            status = await self.copy_status(taskid)
-            if status.finished:
-                return status.as_data()
-            if time.monotonic() - start_time > timeout:
-                raise TimeoutError(f"Превышен таймаут ожидания задачи CopyMove {taskid}")
-            await asyncio.sleep(poll_interval)
+        if not all(math.isfinite(value) and value > 0 for value in (poll_interval, timeout)):
+            raise ConfigurationError("Интервал и время ожидания должны быть положительными.")
+        task = CopyTask(taskid=taskid)
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    status = await self.copy_status(task.taskid)
+                    if status.finished:
+                        return status.as_data()
+                    await asyncio.sleep(poll_interval)
+        except TimeoutError:
+            raise CopyTimeoutError(task.taskid) from None

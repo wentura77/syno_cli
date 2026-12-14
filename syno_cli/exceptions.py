@@ -71,3 +71,17 @@ class ConfigurationError(ValueError):
 
 class ComposeFileNotFoundError(FileNotFoundError):
     """Файл проекта Compose отсутствует на локальном компьютере."""
+
+
+class TransferIntegrityError(OSError):
+    """Файл не совпадает с ожидаемым размером или контрольной суммой."""
+
+
+class CopyTimeoutError(TimeoutError):
+    """Время ожидания истекло, задача на NAS может продолжаться."""
+
+    def __init__(self, task_id: str) -> None:
+        self.task_id = task_id
+        super().__init__(
+            f"Превышен таймаут ожидания задачи CopyMove {task_id}. Проверьте files task {task_id}."
+        )

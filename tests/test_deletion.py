@@ -156,7 +156,7 @@ def test_no_implicit_consent(args: list[str], flags: list[str]) -> None:
 def test_decline_before_otp(answer: str) -> None:
     """Отказ, Enter и конец ввода отменяют удаление до запроса кода или создания клиента."""
     with (
-        patch("syno_cli.commands.deletion._can_prompt", return_value=True),
+        patch("syno_cli.commands.confirmation._can_prompt", return_value=True),
         patch("syno_cli.commands.connection.SynoDSM") as client,
         patch("typer.prompt") as otp,
     ):
@@ -184,7 +184,7 @@ def test_pinned_connection_during_confirmation(tmp_path: Path) -> None:
         return True
 
     with (
-        patch("syno_cli.commands.deletion._can_prompt", return_value=True),
+        patch("syno_cli.commands.confirmation._can_prompt", return_value=True),
         patch("typer.confirm", side_effect=change_selection),
         patch("typer.prompt", return_value=code),
         patch("syno_cli.commands.connection.SynoDSM") as client,
@@ -250,7 +250,7 @@ def test_unknown_destination_blocks_preview(network: AsyncMock, env: dict[str, s
 def test_interactive_yes() -> None:
     """Подтверждение в терминале запускает удаление только показанного контейнера."""
     with (
-        patch("syno_cli.commands.deletion._can_prompt", return_value=True),
+        patch("syno_cli.commands.confirmation._can_prompt", return_value=True),
         patch("syno_cli.commands.connection.SynoDSM") as client,
     ):
         nas = client.return_value.__aenter__.return_value

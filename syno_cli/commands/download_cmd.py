@@ -5,8 +5,9 @@ from typing import Optional
 import typer
 
 from syno_cli.commands.common import CommandResult, cli_command, console
+from syno_cli.commands.confirmation import ConfirmOption, DryRunOption
 from syno_cli.commands.connection import create_client
-from syno_cli.commands.deletion import ConfirmOption, DryRunOption, run_deletion
+from syno_cli.commands.deletion import run_deletion
 from syno_cli.models.deletion import Deletion
 from syno_cli.models.downloads import ensure_tasks_succeeded
 from syno_cli.views.tables import render_downloads

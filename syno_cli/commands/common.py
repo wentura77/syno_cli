@@ -19,9 +19,11 @@ from syno_cli.exceptions import (
     DSM_ERROR_CODES,
     ComposeFileNotFoundError,
     ConfigurationError,
+    CopyTimeoutError,
     DsmApiError,
     DsmAuthError,
     DsmBatchError,
+    TransferIntegrityError,
 )
 
 console = Console(stderr=False)
@@ -64,6 +66,10 @@ def emit_output(
 
 
 def _network_message(exc: httpx.HTTPError | OSError) -> str:
+    if isinstance(exc, (CopyTimeoutError, TransferIntegrityError)):
+        return str(exc)
+    if isinstance(exc, FileExistsError):
+        return "Путь назначения уже существует. Выберите другой путь."
     if isinstance(exc, ComposeFileNotFoundError):
         return "Файл compose не найден."
     if isinstance(exc, FileNotFoundError):
@@ -78,6 +84,8 @@ def _network_message(exc: httpx.HTTPError | OSError) -> str:
 
 
 def _api_message(exc: DsmApiError) -> str:
+    if exc.api_name == "SYNO.FileStation.CopyMove":
+        return "Не удалось выполнить операцию копирования или перемещения File Station."
     if isinstance(exc, DsmBatchError):
         return f"Задачи Download Station с ошибками — {exc.failed_count}."
     if exc.api_name == INFO_API and exc.code == DSM_ERR_UNKNOWN:

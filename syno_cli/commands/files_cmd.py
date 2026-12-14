@@ -1,7 +1,8 @@
 """CLI-команды работы с файлами и папками хранилища (File Station)."""
 
+from contextlib import nullcontext
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Annotated
 
 import typer
 from rich.progress import (
@@ -15,12 +16,35 @@ from rich.progress import (
 
 from syno_cli.commands.common import CommandResult, cli_command, console
 from syno_cli.commands.completion import complete_remote_path
+from syno_cli.commands.confirmation import ConfirmOption, DryRunOption
 from syno_cli.commands.connection import create_client
-from syno_cli.commands.deletion import ConfirmOption, DryRunOption, run_deletion
+from syno_cli.commands.deletion import run_deletion
+from syno_cli.commands.file_ops import operations_app
+from syno_cli.commands.sharing import share_app
+from syno_cli.exceptions import ConfigurationError
+from syno_cli.file_tree import download_directory, upload_directory
+from syno_cli.file_verification import verify_upload
 from syno_cli.models.deletion import Deletion
+from syno_cli.models.file_paths import file_name
+from syno_cli.models.file_paths import remote_path as checked_path
+from syno_cli.models.files import TransferSummary
+from syno_cli.models.integrity import FileIntegrity
 from syno_cli.views.tables import render_files
 
 files_app = typer.Typer(help="Управление файлами и папками на хранилище (File Station).")
+
+
+files_app.add_typer(operations_app)
+files_app.add_typer(share_app, name="share")
+Recursive = Annotated[
+    bool, typer.Option("--recursive", "-r", help="Передать дерево каталогов в новую подпапку")
+]
+
+
+def _summary(summary: TransferSummary) -> CommandResult:
+    return summary, lambda _: typer.echo(
+        f"Передано файлов: {summary.files}, каталогов: {summary.directories}. Путь: {summary.destination}"
+    )
 
 
 def _create_transfer_progress(prefix_icon: str) -> Progress:
@@ -33,7 +57,7 @@ def _create_transfer_progress(prefix_icon: str) -> Progress:
         Progress: Экземпляр прогресс-бара.
     """
     return Progress(
-        TextColumn(f"{prefix_icon} {{task.fields[filename]}}"),
+        TextColumn(f"{prefix_icon} {{task.fields[filename]}}", markup=False),
         BarColumn(),
         DownloadColumn(),
         TransferSpeedColumn(),
@@ -116,129 +140,99 @@ async def files_mkdir(
 @files_app.command("upload")
 @cli_command()
 async def files_upload(
-    local_file: Path = typer.Argument(..., help="Путь к локальному файлу на компьютере"),
-    remote_dir: str = typer.Argument(
-        ...,
-        autocompletion=complete_remote_path,
-        help="Целевая папка на NAS (например, /docker или /video/Films)",
+    local_file: Path = typer.Argument(..., help="Локальный файл или каталог"),
+    remote_dir: str = typer.Argument(..., autocompletion=complete_remote_path, help="Папка на NAS"),
+    overwrite: bool | None = typer.Option(
+        None, "--overwrite/--no-overwrite", help="Перезапись для одиночного файла"
     ),
-    overwrite: bool = typer.Option(
-        True,
-        "--overwrite/--no-overwrite",
-        help="Перезаписывать существующий файл в целевой папке",
+    is_recursive: Recursive = False,
+    should_verify: bool = typer.Option(
+        False, "--verify", help="Скачать одиночный файл обратно и сверить SHA-256"
     ),
-    json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
+    json_output: bool = typer.Option(False, "--json", "-j"),
 ) -> CommandResult:
-    """Загрузить локальный файл на сетевое хранилище Synology NAS.
-
-    Args:
-        local_file: Локальный путь к файлу.
-        remote_dir: Целевой каталог на NAS.
-        overwrite: Перезаписывать ли существующий файл.
-        json_output: Флаг вывода в формате JSON.
-
-    Returns:
-        CommandResult: Ответ DSM и колбэк подтверждения.
-
-    Raises:
-        FileNotFoundError: Если локальный файл не найден.
-    """
-    resolved_local = local_file.expanduser()
-    if not resolved_local.is_file():
-        raise FileNotFoundError(f"Локальный файл не найден: {local_file}")
-
-    total_size = resolved_local.stat().st_size
-    progress: Optional[Progress] = None
-    cb: Optional[Callable[[int], None]] = None
-
-    if not json_output:
-        progress = _create_transfer_progress("[bold blue]⬆")
-        progress.start()
-        task_id = progress.add_task("upload", filename=resolved_local.name, total=total_size)
-
-        def _on_chunk(chunk_len: int) -> None:
-            if progress is not None:
-                progress.update(task_id, advance=chunk_len)
-
-        cb = _on_chunk
-
-    try:
+    """Загрузить файл или каталог на NAS. Для каталогов используйте -r."""
+    source = local_file.expanduser()
+    if is_recursive:
+        if overwrite or should_verify:
+            raise ConfigurationError("Для каталога недоступны --overwrite и --verify.")
         async with create_client() as nas:
-            res = await nas.files.upload_file(
-                local_path=resolved_local,
-                dest_folder_path=remote_dir,
-                overwrite=overwrite,
-                progress_callback=cb,
-            )
-    finally:
-        if progress is not None:
-            progress.stop()
+            return _summary(await upload_directory(nas.files, source, remote_dir))
+    if not source.is_file():
+        raise FileNotFoundError
+    return await _upload_one(source, remote_dir, overwrite is not False, should_verify, json_output)
 
-    return (
-        res,
-        lambda _: console.print(
-            f"[bold green]✓ Файл '{resolved_local.name}' успешно загружен в '{remote_dir}'[/bold green]"
-        ),
-    )
+
+async def _upload_one(
+    source: Path, folder: str, overwrite: bool, should_verify: bool, is_json: bool
+) -> CommandResult:
+    if should_verify:
+        file_name(source.name)
+        folder = checked_path(folder)
+    progress = None if is_json else _create_transfer_progress("⬆")
+    async with create_client() as nas:
+        with progress or nullcontext():
+            if progress:
+                task = progress.add_task(
+                    "upload", filename=source.name, total=source.stat().st_size
+                )
+
+            def advance(size: int) -> None:
+                """Учитывает размер очередного отправленного блока в байтах."""
+                if progress:
+                    progress.update(task, advance=size)
+
+            data = await nas.files.upload_file(
+                local_path=source,
+                dest_folder_path=folder,
+                overwrite=overwrite,
+                progress_callback=advance if progress else None,
+            )
+        if should_verify:
+            data["sha256"] = await verify_upload(nas.files, source, folder)
+    suffix = " SHA-256 проверен." if should_verify else ""
+    return data, lambda _: typer.echo(f"Файл '{source.name}' загружен в '{folder}'.{suffix}")
 
 
 @files_app.command("download")
 @cli_command()
 async def files_download(
     remote_path: str = typer.Argument(
-        ...,
-        autocompletion=complete_remote_path,
-        help="Полный путь к файлу на NAS (например, /docker/compose.yml)",
+        ..., autocompletion=complete_remote_path, help="Объект на NAS"
     ),
-    dest: Path = typer.Option(
-        Path("."),
-        "--dest",
-        "-d",
-        help="Локальная папка или файл назначения",
+    dest: Path = typer.Option(Path("."), "--dest", "-d", help="Локальный путь назначения"),
+    is_recursive: Recursive = False,
+    sha256: str | None = typer.Option(
+        None, "--sha256", help="Ожидаемая сумма одиночного файла в hex"
     ),
-    json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
+    json_output: bool = typer.Option(False, "--json", "-j"),
 ) -> CommandResult:
-    """Скачать файл с Synology NAS на локальный компьютер.
-
-    Args:
-        remote_path: Путь к файлу на NAS.
-        dest: Локальный путь назначения.
-        json_output: Флаг вывода в формате JSON.
-
-    Returns:
-        CommandResult: Путь к сохраненному файлу и колбэк подтверждения.
-    """
-    filename = Path(remote_path.rstrip("/")).name
-    progress: Optional[Progress] = None
-    cb: Optional[Callable[[int, int], None]] = None
-
-    if not json_output:
-        progress = _create_transfer_progress("[bold cyan]⬇")
-        progress.start()
-        task_id = progress.add_task("download", filename=filename, total=None)
-
-        def _on_progress(downloaded: int, total: int) -> None:
-            if progress is not None:
-                progress.update(task_id, completed=downloaded, total=total if total > 0 else None)
-
-        cb = _on_progress
-
-    try:
+    """Скачать файл или каталог с NAS. Для каталогов используйте -r."""
+    if is_recursive:
+        if sha256 is not None:
+            raise ConfigurationError("Укажите SHA-256 только для одного файла.")
         async with create_client() as nas:
-            saved_path = await nas.files.download_file(
+            return _summary(await download_directory(nas.files, remote_path, dest))
+    integrity = FileIntegrity(sha256=sha256)
+    progress = None if json_output else _create_transfer_progress("⬇")
+    with progress or nullcontext():
+        if progress:
+            task = progress.add_task("download", filename=Path(remote_path).name, total=None)
+
+        def advance(downloaded: int, total: int) -> None:
+            """Показывает полученные байты и размер файла, если он известен."""
+            if progress:
+                progress.update(task, completed=downloaded, total=total or None)
+
+        async with create_client() as nas:
+            saved = await nas.files.download_file(
                 remote_path=remote_path,
                 local_dest_path=dest,
-                progress_callback=cb,
+                progress_callback=advance if progress else None,
+                integrity=integrity,
             )
-    finally:
-        if progress is not None:
-            progress.stop()
-
-    return (
-        {"saved_path": str(saved_path.resolve())},
-        lambda _: console.print(
-            f"[bold green]✓ Файл успешно сохранен:[/bold green] {saved_path.resolve()}"
-        ),
+    return {"saved_path": str(saved.resolve())}, lambda _: typer.echo(
+        f"Файл успешно сохранен: {saved.resolve()}"
     )
 
 

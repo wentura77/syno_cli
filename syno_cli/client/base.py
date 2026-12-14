@@ -12,6 +12,7 @@ from syno_cli.client.transport import can_replay, create_client, send
 from syno_cli.config import SynoSettings
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.models.base import ApiResult
+from syno_cli.models.integrity import FileIntegrity
 from syno_cli.profiles import resolve_settings
 from syno_cli.session_storage import BaseSessionStorage
 
@@ -189,6 +190,8 @@ class BaseSynoClient:
         default_version: int = 2,
         progress_callback: streaming.ProgressCallback | None = None,
         retry_auth: bool = True,
+        *,
+        integrity: FileIntegrity = FileIntegrity(),
     ) -> Path:
         """Скачивает файл и возвращает путь после успешного завершения.
 
@@ -198,6 +201,7 @@ class BaseSynoClient:
             params: Параметры скачивания.
             target_file: Локальный путь назначения.
             default_version: Резервная версия API.
+            integrity: Проверки размера и SHA-256 до замены файла.
             progress_callback: Обработчик загруженного и полного размера в байтах.
             retry_auth: Повторить один раз после истечения сессии.
 
@@ -212,7 +216,7 @@ class BaseSynoClient:
             path, version = self.resolve_endpoint(api_name, default_version)
             call = ApiCall(api_name, method, path, version, sid)
             return await streaming.download(
-                self.client, call, params, target_file, progress_callback
+                self.client, call, params, target_file, progress_callback, integrity
             )
 
         return await self._session.execute(invoke, retry_auth)

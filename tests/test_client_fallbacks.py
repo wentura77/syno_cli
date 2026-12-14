@@ -230,11 +230,11 @@ async def test_file_station_copy_move_and_sharing(tmp_path: Path) -> None:
     fs = SynoFileStationClient(base)
     try:
         # Копирование
-        await fs.copy_or_move("/volume1/src.txt", "/volume1/dest", remove_src=False)
+        await fs.copy_or_move("/volume1/data/src.txt", "/volume1/dest", remove_src=False)
         assert captured_copymove.get("remove_src") == "false"
 
         # Перемещение
-        await fs.copy_or_move("/volume1/src.txt", "/volume1/dest", remove_src=True)
+        await fs.copy_or_move("/volume1/data/src.txt", "/volume1/dest", remove_src=True)
         assert captured_copymove.get("remove_src") == "true"
 
         # Публичная ссылка

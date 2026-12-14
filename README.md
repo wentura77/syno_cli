@@ -43,7 +43,9 @@
 
 - **File Station:**
   - Навигация по файловой системе (`ls`) с определением типов файлов, иконками, сортировкой по размеру/дате и автодополнением путей по `Tab`.
+  - Копирование и перемещение внутри NAS, переименование, поиск по маске и проверка фоновых задач.
   - Создание каталогов (`mkdir`) и удаление файлов/папок (`rm`).
+  - Рекурсивная передача каталогов, проверка SHA-256 для отдельных файлов и управление публичными ссылками.
   - Потоковая загрузка (`upload`) и выгрузка (`download`) с отображением интерактивного Rich-прогресс-бара и контролем скорости передачи без переполнения оперативной памяти (поддержка файлов 8+ ГБ).
 
 - **Download Station:**
@@ -63,6 +65,8 @@ syno_cli/
 ├── syno_cli/
 │   ├── __init__.py                 # Публичный экспорт SDK (SynoDSM, клиенты, исключения)
 │   ├── config.py                   # Конфигурация подключения (Pydantic Settings, platformdirs)
+│   ├── file_tree.py                # Поиск и передача деревьев каталогов
+│   ├── file_verification.py        # Обратное чтение и сверка SHA-256
 │   ├── profiles.py                 # Хранение и выбор профилей NAS
 │   ├── diagnostics.py              # Проверка HTTPS и карты API без входа в DSM
 │   ├── deletion.py                 # Выполнение удаления и проверка результата DSM
@@ -79,6 +83,8 @@ syno_cli/
 │   │   ├── deletion.py             # Цели удаления и защита корневых каталогов
 │   │   ├── docker.py               # Контейнеры, образы и проекты Compose
 │   │   ├── downloads.py            # Задачи, скорости и результаты пакетных операций
+│   │   ├── file_paths.py           # Проверка путей и имён File Station
+│   │   ├── integrity.py            # Проверка размера и контрольной суммы
 │   │   ├── files.py                # Каталоги, файлы, ссылки и статус копирования
 │   │   ├── logs.py                 # События Log Center
 │   │   ├── profile.py              # Контракт именованного подключения
@@ -112,6 +118,9 @@ syno_cli/
 │   │   ├── logs_cmd.py             # Команды просмотра системных журналов (syno logs)
 │   │   ├── docker_cmd.py           # Команды управления контейнерами и Compose (syno docker)
 │   │   ├── vm_cmd.py               # Команды управления виртуализацией (syno vm)
+│   │   ├── confirmation.py         # Общий диалог подтверждения и предварительный просмотр
+│   │   ├── file_ops.py             # Копирование, перемещение, переименование и поиск
+│   │   ├── sharing.py              # Управление публичными ссылками
 │   │   ├── files_cmd.py            # Команды работы с файлами и папками (syno files)
 │   │   └── download_cmd.py         # Команды управления загрузками (syno download)
 │   └── views/
@@ -385,7 +394,7 @@ syno_cli files ls /volume1/docker
 syno_cli files ls /volume1/downloads --sort size
 
 # Создание и удаление каталогов
-syno_cli files mkdir /volume1/backup/archive
+syno_cli files mkdir /volume1/backup archive
 syno_cli files rm /volume1/backup/old_file.zip
 
 # Потоковая загрузка файла на NAS с прогресс-баром
@@ -395,6 +404,49 @@ syno_cli files upload ./large_archive.tar.gz /volume1/backup
 syno_cli files download /volume1/backup/backup.iso --dest ./downloads/
 
 ```
+
+#### Копирование, перемещение и поиск
+
+```bash
+syno_cli files cp /documents/report.pdf /archive
+syno_cli files mv /documents/reports /archive --dry-run
+syno_cli files mv /documents/reports /archive --yes --no-wait --json
+syno_cli files task "$TASK_ID" --json
+syno_cli files rename /documents/report.pdf report-final.pdf
+syno_cli files search /documents '*.pdf' --limit 50 --json
+```
+
+Команды `cp` и `mv` работают на одном NAS. Второй аргумент задаёт существующую папку назначения. Для изменения имени на месте используйте `rename` с одним именем без пути. По умолчанию CLI передаёт DSM запрет перезаписи. Для замены существующих файлов укажите `--overwrite`.
+
+По умолчанию команды ждут завершения задачи до 60 секунд. Интервал ожидания задаётся в секундах через `--timeout`. Для долгой операции используйте `--no-wait --json` и передайте полученный `taskid` команде `files task` в том же профиле. Истечение таймаута останавливает ожидание на клиенте. Проверьте задачу по ID перед повторным запуском, поскольку NAS может продолжать работу.
+
+Команды `mv`, `rename`, `cp --overwrite`, `share create` и `share revoke` требуют подтверждения. Для скриптов и режима `--json` укажите `--yes`. Локальный просмотр через `--dry-run` доступен для всех этих команд и обычного `cp`. Перемещение и переименование корня тома или общей папки запрещены.
+
+Команда `search` последовательно обходит вложенные папки через постраничные запросы File Station и проверяет маску имени на клиенте с учётом регистра. Заключите маску в кавычки, чтобы её не раскрыла оболочка. Лимит по умолчанию — 100 совпадений, максимум — 10 000. Обход большого дерева может занять время.
+
+#### Каталоги и проверка целостности
+
+```bash
+syno_cli files upload ./reports /backup --recursive
+syno_cli files download /backup/reports --dest ./restore -r --json
+syno_cli files upload ./report.pdf /backup --verify
+syno_cli files download /backup/report.pdf --dest ./report.pdf --sha256 "$EXPECTED_SHA256"
+```
+
+При `-r` или `--recursive` корневая папка передаётся вместе с содержимым, включая пустые каталоги. В примере получаются `/backup/reports` и `./restore/reports`. Используйте новое имя корневой папки. При загрузке каталогов перезапись файлов отключена. Клиент отклоняет локальные символические ссылки и специальные файлы при обходе. При скачивании проверяется размер каждого файла, если DSM указал его в списке. Предельная глубина обхода — 64 уровня. При сбое уже переданные файлы и созданные каталоги сохраняются.
+
+Для одиночного файла `--sha256` принимает ожидаемую сумму из 64 шестнадцатеричных символов. Скачивание сверяет её до атомарной замены файла. При несовпадении старая копия остаётся на месте. Параметр `--verify` после загрузки на NAS скачивает файл обратно во временный каталог и сравнивает SHA-256 с локальным оригиналом. Для этого нужны права чтения на NAS, дополнительный трафик и место для одной копии. При ошибке проверки файл на NAS остаётся на месте. Обычная загрузка одиночного файла по-прежнему разрешает замену, для запрета используйте `--no-overwrite`.
+
+#### Публичные ссылки
+
+```bash
+syno_cli files share create /documents/report.pdf --password --expires 2030-12-31
+syno_cli files share list --offset 0 --limit 100 --json
+syno_cli files share revoke "$LINK_ID" --dry-run
+syno_cli files share revoke "$LINK_ID"
+```
+
+Флаг `--password` запрашивает пароль дважды скрытым вводом. Для `--expires` укажите будущую дату в формате `YYYY-MM-DD`. При отсутствии этих параметров клиент не задаёт пароль и срок окончания. Команда создания показывает URL, в том числе в JSON. Храните его как секрет и исключите из журналов. Список ссылок выводит ID и пути без URL и паролей. Для отзыва передайте один ID.
 
 ### 5. Download Station
 
@@ -483,6 +535,31 @@ if __name__ == "__main__":
 
 Для именованного профиля SDK допускает разовую передачу `user`, `password`, `otp_code` и `ca_cert` через `SynoDSM`. Сочетание имени с другим адресом, портом, настройками `settings`, `secure`, `session_backend` или `session_file` вызывает `ConfigurationError`.
 
+### File Station в SDK
+
+```python
+import asyncio
+from pathlib import Path
+
+from syno_cli import SynoDSM, download_directory, search_files
+
+
+async def main() -> None:
+    async with SynoDSM(profile="home") as nas:
+        matches = await search_files(nas.files, "/documents", "*.pdf", limit=20)
+        print(matches)
+        task = await nas.files.start_copy_move("/documents/report.pdf", "/archive")
+        await nas.files.wait_copy_move(task.taskid, timeout=120)
+        summary = await download_directory(nas.files, "/archive", Path("./restore"))
+        print(summary.files)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Метод `start_copy_move()` возвращает `CopyTask` и по умолчанию запрещает перезапись. Прежний `copy_or_move()` возвращает словарь и сохраняет прежнее значение `overwrite=True`. Для перемещения передайте `remove_src=True`. При таймауте `CopyTimeoutError.task_id` содержит ID для последующего опроса. Для передачи отдельных файлов используйте `download_file(..., integrity=FileIntegrity(sha256=expected))` или `verify_upload(nas.files, source, folder)`. Расхождение вызывает `TransferIntegrityError`.
+
 ### Типизированные ответы SDK
 
 Пакет содержит маркер `py.typed` для статической проверки кода, который использует SDK. Для доступа к полям через атрибуты используйте методы из второй колонки. Существующие методы из третьей колонки возвращают словари или списки словарей. Оба варианта проверяют известные поля ответа DSM.
@@ -490,7 +567,7 @@ if __name__ == "__main__":
 | Подсистема | Модели Pydantic | Словари |
 |---|---|---|
 | `nas.core` | `system_info()`, `utilization()`, `storage_info()` | `get_system_info()`, `get_utilization()`, `get_storage_info()` |
-| `nas.files` | `shares()`, `entries(path)`, `copy_status(taskid)` | `list_shares()`, `list_dir(path)`, `get_copy_move_status(taskid)` |
+| `nas.files` | `shares()`, `entries(path)`, `iter_entries(path)`, `copy_status(taskid)`, `sharing_links()` | `list_shares()`, `list_dir(path)`, `get_copy_move_status(taskid)` |
 | `nas.docker` | `containers()`, `images()`, `projects()`, `container_stats()`, `inspection(name)` | `list_containers()`, `list_images()`, `list_projects()`, `get_container_stats()`, `inspect_container(name)` |
 | `nas.downloads` | `tasks()` | `list_tasks()` |
 | `nas.logs` | `entries()` | `list_logs()` |

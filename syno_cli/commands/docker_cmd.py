@@ -7,8 +7,9 @@ import typer
 
 from syno_cli.commands.common import CommandResult, cli_command, console
 from syno_cli.commands.completion import complete_container_names
+from syno_cli.commands.confirmation import ConfirmOption, DryRunOption
 from syno_cli.commands.connection import create_client
-from syno_cli.commands.deletion import ConfirmOption, DryRunOption, run_deletion
+from syno_cli.commands.deletion import run_deletion
 from syno_cli.constants import DEFAULT_DOCKER_LOG_TAIL
 from syno_cli.exceptions import ComposeFileNotFoundError
 from syno_cli.models.deletion import Deletion

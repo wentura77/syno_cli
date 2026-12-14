@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from syno_cli.exceptions import ConfigurationError
+from syno_cli.models.file_paths import remote_path
 
-_VOLUME = re.compile(r"volume(?:usb)?[0-9]+", re.IGNORECASE)
 _CONTAINER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 _TASK_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]*")
 
@@ -21,18 +21,7 @@ class DeleteOperation(StrEnum):
 
 def deletion_path(path: str) -> str:
     """Возвращает путь внутри общей папки или вызывает ConfigurationError до запроса к NAS."""
-    if not path.isprintable() or "\\" in path:
-        raise ConfigurationError(
-            "Укажите путь File Station без управляющих символов и обратных слэшей."
-        )
-    parts = path.removeprefix("/").rstrip("/").split("/")
-    if any(not part or part != part.strip() or part in {".", ".."} for part in parts):
-        raise ConfigurationError("Укажите однозначный путь к объекту внутри общей папки.")
-    # File Station использует /share/file, а полный путь может включать том /volume1/share/file.
-    root_depth = 2 if _VOLUME.fullmatch(parts[0]) else 1
-    if len(parts) <= root_depth:
-        raise ConfigurationError("Удаление корня тома или общей папки запрещено.")
-    return "/" + "/".join(parts)
+    return remote_path(path, allow_root=False)
 
 
 @dataclass(frozen=True, slots=True)
