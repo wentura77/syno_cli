@@ -6,7 +6,6 @@ from secrets import token_urlsafe
 from unittest.mock import patch
 
 import httpx
-import keyring
 import pytest
 from keyring.errors import KeyringError
 from typer.testing import CliRunner
@@ -26,26 +25,6 @@ from syno_cli.session_storage import KeyringStorage
 from tests.dsm import request_params
 
 runner = CliRunner()
-
-
-@pytest.fixture
-def ring(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, str], str]:
-    """Подменяет keyring хранилищем в памяти с адресацией по сервису и записи."""
-    items: dict[tuple[str, str], str] = {}
-
-    def put(service: str, account: str, value: str) -> None:
-        items[service, account] = value
-
-    def get(service: str, account: str) -> str | None:
-        return items.get((service, account))
-
-    def delete(service: str, account: str) -> None:
-        del items[service, account]
-
-    monkeypatch.setattr(keyring, "set_password", put)
-    monkeypatch.setattr(keyring, "get_password", get)
-    monkeypatch.setattr(keyring, "delete_password", delete)
-    return items
 
 
 def _save(name: str, password: str) -> None:

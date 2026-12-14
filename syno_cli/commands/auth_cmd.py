@@ -10,34 +10,25 @@ from syno_cli.commands.connection import selected_ca, selected_profile
 from syno_cli.commands.inputs import address, credentials
 from syno_cli.config import USER_CACHE_DIR, USER_CONFIG_DIR, USER_CONFIG_FILE, SynoSettings
 from syno_cli.config_file import create_config_file
-from syno_cli.credential_storage import (
-    clear_stored_credentials,
-    get_credentials,
-    save_credentials_to_file,
-    save_credentials_to_keyring,
-)
-from syno_cli.exceptions import ConfigurationError
+from syno_cli.credential_storage import has_stored_credentials
 from syno_cli.models.profile import DEFAULT_PROFILE
 from syno_cli.profile_access import clear_access, store_access
 from syno_cli.profiles import ProfileStore
-from syno_cli.session_storage import get_session_storage
 
 auth_app = typer.Typer(
     help="Безопасное шифрование и хранение учетных данных и сессии DSM (file / keyring)."
 )
 
 
-def _store(name: str, username: str, password: str, target: str | None) -> str:
+def _settings(name: str) -> SynoSettings:
+    return SynoSettings() if name == DEFAULT_PROFILE else ProfileStore().settings(name)
+
+
+def _stored_message(name: str, backend: str, path: Path) -> str:
     if name != DEFAULT_PROFILE:
-        store_access(ProfileStore().settings(name), username, password, target)
         return f"Учётные данные сохранены для профиля {name}."
-    if target not in {None, "file", "keyring"}:
-        raise ConfigurationError("Выберите хранилище file или keyring.")
-    if target == "keyring":
-        save_credentials_to_keyring(username, password)
+    if backend == "keyring":
         return "✓ Учетные данные успешно сохранены в системной связке ключей (keyring)."
-    path = SynoSettings().credentials_file
-    save_credentials_to_file(username, password, path)
     return f"✓ Учетные данные зашифрованы с привязкой к текущему ПК и сохранены в: {path}"
 
 
@@ -61,7 +52,9 @@ def auth_store(
     name = selected_profile()
     username, password = credentials(username, password, should_read_stdin, json_output)
     target = backend.strip().lower() if backend is not None else None
-    message = _store(name, username, password, target)
+    config = _settings(name)
+    stored_in = store_access(config, username, password, target)
+    message = _stored_message(name, stored_in, config.credentials_file)
     emit_output(
         {"profile": name, "stored": True},
         json_output,
@@ -69,24 +62,17 @@ def auth_store(
     )
 
 
-def _clear(name: str) -> str:
-    if name != DEFAULT_PROFILE:
-        clear_access(ProfileStore().settings(name))
-        return f"Пароль и кэш сессии профиля {name} удалены."
-    settings = SynoSettings()
-    clear_stored_credentials(settings.credentials_file)
-    storage = get_session_storage(settings.session_backend, settings.session_file)
-    storage.clear()
-    settings.session_file.unlink(missing_ok=True)
-    return "✓ Зашифрованные учетные данные и кэш сессии полностью удалены."
-
-
 @auth_app.command("clear")
 @local_command
 def auth_clear(json_output: JsonOption = False) -> None:
     """Удалить сохранённый пароль и кэш сессии выбранного профиля."""
     name = selected_profile()
-    message = _clear(name)
+    clear_access(_settings(name))
+    message = (
+        "✓ Зашифрованные учетные данные и кэш сессии полностью удалены."
+        if name == DEFAULT_PROFILE
+        else f"Пароль и кэш сессии профиля {name} удалены."
+    )
     emit_output(
         {"profile": name, "cleared": True},
         json_output,
@@ -99,14 +85,9 @@ def auth_clear(json_output: JsonOption = False) -> None:
 def auth_status(json_output: JsonOption = False) -> None:
     """Показать настройки и наличие пароля без вывода логина, пароля и сессии."""
     name = selected_profile()
-    config = SynoSettings() if name == DEFAULT_PROFILE else ProfileStore().settings(name)
-    has_creds = (
-        get_credentials(
-            config.session_backend,
-            config.credentials_file,
-            profile_key=None if name == DEFAULT_PROFILE else config.profile_key,
-        )
-        is not None
+    config = _settings(name)
+    has_creds = has_stored_credentials(
+        config.session_backend, config.credentials_file, config.profile_key
     )
     if json_output:
         emit_output(

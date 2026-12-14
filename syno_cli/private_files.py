@@ -1,10 +1,12 @@
 """Закрытые файлы локальных настроек и зашифрованных данных."""
 
 import os
+import stat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from syno_cli.constants import SECURE_FILE_PERMISSIONS
+from syno_cli.exceptions import ConfigurationError
 
 
 def private_opener(path: str, flags: int) -> int:
@@ -27,3 +29,19 @@ def replace_private(path: Path, content: str) -> None:
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def read_private(path: Path, limit: int) -> bytes:
+    """Читает до limit байт из обычного файла. Нарушение формата вызывает ConfigurationError.
+
+    Raises:
+        OSError: Невозможно получить доступ к файлу.
+    """
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+        raise ConfigurationError("Проверьте тип и размер файла локального хранилища.")
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ConfigurationError("Превышен размер файла локального хранилища.")
+    return data.strip()

@@ -173,7 +173,7 @@ def test_stdin_password_lifecycle() -> None:
 )
 def test_invalid_stdin(payload: bytes) -> None:
     """Повреждённые или слишком большие данные не перезаписывают пароль."""
-    with patch("syno_cli.commands.auth_cmd.save_credentials_to_file") as save:
+    with patch("syno_cli.profile_access.save_credentials_to_file") as save:
         result = runner.invoke(app, [*_AUTOMATION, *_STORE], input=payload)
     save.assert_not_called()
     assert result.exit_code == 3 and not result.stdout, result.output
@@ -205,7 +205,11 @@ def test_stdin_default_profile(tmp_path: Path) -> None:
     """Пароль из файла без перевода строки доступен и в стандартном профиле."""
     secret = token_urlsafe()
     path = tmp_path / "credentials.enc"
-    env = {"SYNO_CREDENTIALS_FILE": str(path), "SYNO_SESSION_BACKEND": "file"}
+    env = {
+        "SYNO_CREDENTIALS_FILE": str(path),
+        "SYNO_SESSION_BACKEND": "file",
+        "SYNO_SESSION_FILE": str(tmp_path / "session.enc"),
+    }
     result = runner.invoke(app, _STORE, input=secret, env=env)
     assert result.exit_code == 0 and secret not in result.output
     assert get_credentials("file", path) == ("operator", secret)

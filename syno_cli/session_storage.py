@@ -31,17 +31,20 @@ from syno_cli.constants import (
     PBKDF2_ITERATIONS,
     PBKDF2_KEY_LENGTH,
 )
-from syno_cli.private_files import replace_private
+from syno_cli.exceptions import ConfigurationError
+from syno_cli.keyring_access import delete_entry, is_keyring_available
+from syno_cli.private_files import read_private, replace_private
 
 logger = logging.getLogger(__name__)
 
+# Карта API занимает до 4 МиБ до форматирования JSON и кодирования Fernet.
+_MAX_SESSION_BYTES: Final = 32 * 1024 * 1024
 _IOREG_TIMEOUT_SECONDS: Final = 5
 _STATIC_SALT: Final[bytes] = b"syno-dsm-webapi-node-unique-salt-v1"
 _LINUX_MACHINE_ID_PATHS: Final[tuple[str, ...]] = (
     "/etc/machine-id",
     "/var/lib/dbus/machine-id",
 )
-_INVALID_KEYRING_NAMES: Final[tuple[str, ...]] = ("fail", "null", "chainer")
 
 
 def _read_linux_machine_id() -> str:
@@ -169,6 +172,21 @@ class EncryptedFileStorage(BaseSessionStorage):
         parsed = json.loads(decrypted)
         return dict(parsed) if isinstance(parsed, dict) else {}
 
+    def invalidate(self) -> None:
+        """Сбрасывает SID перед сменой пароля. Чужой файл вызывает ConfigurationError, сбой ОС — OSError."""
+        try:
+            content = read_private(self.file_path, _MAX_SESSION_BYTES)
+            data = self._decode_content(content.decode("ascii"))
+            if not isinstance(data.get("sid"), str):
+                raise ValueError
+        except FileNotFoundError:
+            return
+        except (InvalidToken, ValueError):
+            raise ConfigurationError(
+                "Файл кэша не распознан. Проверьте путь к сессии перед сменой пароля."
+            ) from None
+        self.file_path.unlink(missing_ok=True)
+
     def load(self) -> dict[str, Any]:
         """Читает и расшифровывает данные сессии с диска.
 
@@ -281,24 +299,10 @@ def profile_session(key: str) -> KeyringStorage:
     return KeyringStorage(service_name=f"syno_cli.{key}")
 
 
-def clear_profile_session(key: str) -> None:
-    """Удаляет SID профиля из keyring, передавая ошибки службы вызывающему."""
-    storage = profile_session(key)
-    if keyring.get_password(storage.service_name, storage.session_key) is not None:
-        keyring.delete_password(storage.service_name, storage.session_key)
-
-
-def is_keyring_available() -> bool:
-    """Проверяет наличие рабочего системного бэкенда keyring в ОС.
-
-    Returns:
-        bool: True, если системная связка ключей активна.
-    """
-    try:
-        kr_name = keyring.get_keyring().__class__.__name__.lower()
-        return not any(invalid in kr_name for invalid in _INVALID_KEYRING_NAMES)
-    except Exception:
-        return False
+def clear_profile_session(key: str | None) -> None:
+    """Удаляет SID из keyring и проверяет результат. Ошибки службы передаются вызывающему."""
+    storage = profile_session(key) if key else KeyringStorage()
+    delete_entry(storage.service_name, storage.session_key)
 
 
 def get_session_storage(

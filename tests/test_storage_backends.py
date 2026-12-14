@@ -15,29 +15,24 @@ from syno_cli import session_storage as sessions
 from syno_cli.commands.main import app
 
 
-def test_keyring_credentials(tmp_path: Path) -> None:
+def test_keyring_credentials(tmp_path: Path, ring: dict[tuple[str, str], str]) -> None:
     """CLI записывает секрет в выбранное хранилище, SDK читает его без файла."""
     secret = token_urlsafe()
-    with patch("syno_cli.credential_storage.keyring.set_password") as save:
-        result = CliRunner().invoke(
-            app,
-            ["auth", "store", "-u", "tester", "--backend", "keyring"],
-            input=f"{secret}\n{secret}\n",
-        )
+    path = tmp_path / "creds.enc"
+    result = CliRunner().invoke(
+        app,
+        ["auth", "store", "-u", "tester", "--backend", "keyring"],
+        input=f"{secret}\n{secret}\n",
+        env={
+            "SYNO_SESSION_FILE": str(tmp_path / "session.enc"),
+            "SYNO_CREDENTIALS_FILE": str(path),
+        },
+    )
     assert result.exit_code == 0
     assert secret not in result.output
-    service, account, payload = save.call_args.args
-    assert (service, account) == (
-        credentials.KEYRING_AUTH_SERVICE,
-        credentials.KEYRING_AUTH_ACCOUNT,
-    )
-    path = tmp_path / "creds.enc"
-    with (
-        patch.object(credentials, "is_keyring_available", return_value=True),
-        patch("syno_cli.credential_storage.keyring.get_password", return_value=payload),
-    ):
-        for mode in ("keyring", "auto"):
-            assert credentials.get_credentials(mode, path) == ("tester", secret)
+    assert set(ring) == {(credentials.KEYRING_AUTH_SERVICE, credentials.KEYRING_AUTH_ACCOUNT)}
+    for mode in ("keyring", "auto"):
+        assert credentials.get_credentials(mode, path) == ("tester", secret)
     assert not path.exists()
 
 

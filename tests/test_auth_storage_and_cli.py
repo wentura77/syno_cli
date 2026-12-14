@@ -3,12 +3,16 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import keyring
 from keyring.errors import KeyringError
 from typer.testing import CliRunner
 
 from syno_cli.commands.main import app
+from syno_cli.config import SynoSettings
 from syno_cli.constants import ExitCode
 from syno_cli.credential_storage import (
+    KEYRING_AUTH_ACCOUNT,
+    KEYRING_AUTH_SERVICE,
     get_credentials,
     load_credentials_from_file,
     save_credentials_to_file,
@@ -73,8 +77,11 @@ def test_cli_auth_store_file_backend(tmp_path: Path) -> None:
     cred_file = tmp_path / "cli_creds.enc"
 
     with patch("syno_cli.commands.auth_cmd.SynoSettings") as settings_factory:
-        mock_settings = settings_factory.return_value
-        mock_settings.credentials_file = cred_file
+        settings_factory.return_value = SynoSettings(
+            credentials_file=cred_file,
+            session_file=tmp_path / "session.enc",
+            session_backend="file",
+        )
 
         result = runner.invoke(
             app,
@@ -107,6 +114,7 @@ def test_cli_auth_status_display(tmp_path: Path) -> None:
 
     with patch("syno_cli.commands.auth_cmd.SynoSettings") as settings_factory:
         mock_settings = settings_factory.return_value
+        mock_settings.profile_key = None
         mock_settings.base_url = "https://192.168.1.50:5001"
         mock_settings.user = "status_user"
         mock_settings.session_backend = "file"
@@ -120,7 +128,7 @@ def test_cli_auth_status_display(tmp_path: Path) -> None:
         assert "Загружен из защищенного хранилища" in result.stdout
 
 
-def test_cli_auth_clear_removes_artifacts(tmp_path: Path) -> None:
+def test_cli_auth_clear_removes_artifacts(tmp_path: Path, ring: dict[tuple[str, str], str]) -> None:
     """Проверяет удаление зашифрованных файлов учетных данных и кэша сессии через 'syno auth clear'."""
     cred_file = tmp_path / "to_delete.enc"
     session_file = tmp_path / "session_to_delete.json"
@@ -132,9 +140,11 @@ def test_cli_auth_clear_removes_artifacts(tmp_path: Path) -> None:
 
     with (
         patch("syno_cli.commands.auth_cmd.SynoSettings") as settings_factory,
-        patch("syno_cli.credential_storage.keyring.delete_password") as delete,
+        patch("keyring.delete_password", wraps=keyring.delete_password) as delete,
     ):
+        ring[KEYRING_AUTH_SERVICE, KEYRING_AUTH_ACCOUNT] = "existing"
         mock_settings = settings_factory.return_value
+        mock_settings.profile_key = None
         mock_settings.credentials_file = cred_file
         mock_settings.session_file = session_file
         mock_settings.session_backend = "file"

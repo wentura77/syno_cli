@@ -9,17 +9,19 @@
 
 import logging
 from pathlib import Path
-from typing import Final, Optional
+from typing import Final, Literal, Optional
 
-import keyring
-from pydantic import BaseModel, ConfigDict, Field
+from cryptography.fernet import InvalidToken
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from syno_cli.exceptions import ConfigurationError
-from syno_cli.private_files import replace_private
-from syno_cli.session_storage import get_host_cipher, is_keyring_available
+from syno_cli.keyring_access import delete_entry, is_keyring_available, read_entry, write_entry
+from syno_cli.private_files import read_private, replace_private
+from syno_cli.session_storage import get_host_cipher
 
 logger = logging.getLogger(__name__)
 
+_MAX_CREDENTIAL_BYTES: Final = 1024 * 1024
 KEYRING_AUTH_SERVICE: Final[str] = "syno_cli_auth"
 KEYRING_AUTH_ACCOUNT: Final[str] = "dsm_credentials"
 
@@ -37,10 +39,10 @@ def _service(key: str | None) -> str:
     return f"{KEYRING_AUTH_SERVICE}.{key}" if key else KEYRING_AUTH_SERVICE
 
 
-def _decode(raw: bytes | str, key: str | None) -> tuple[str, str] | None:
+def _decode(raw: bytes | str, key: str | None) -> tuple[str, str]:
     data = _Credentials.model_validate_json(raw)
     if data.profile_key != key:
-        return None
+        raise ConfigurationError("Запись не соответствует профилю.")
     return data.user, data.password
 
 
@@ -57,7 +59,10 @@ def save_credentials_to_file(
     """
     record = _Credentials(user=username, password=password, profile_key=profile_key)
     payload = record.model_dump_json(exclude_none=True).encode("utf-8")
-    replace_private(file_path, get_host_cipher().encrypt(payload).decode("ascii"))
+    encrypted = get_host_cipher().encrypt(payload)
+    if len(encrypted) > _MAX_CREDENTIAL_BYTES:
+        raise ConfigurationError("Слишком большой объём учётных данных для файлового хранилища.")
+    replace_private(file_path, encrypted.decode("ascii"))
 
 
 def load_credentials_from_file(
@@ -72,13 +77,11 @@ def load_credentials_from_file(
     Returns:
         Optional[tuple[str, str]]: Кортеж `(username, password)` или `None`.
     """
-    if not file_path.exists():
-        return None
     try:
-        content = file_path.read_text(encoding="utf-8").strip()
-        if not content:
-            return None
-        return _decode(get_host_cipher().decrypt(content.encode("utf-8")), profile_key)
+        content = read_private(file_path, _MAX_CREDENTIAL_BYTES)
+        return _decode(get_host_cipher().decrypt(content), profile_key)
+    except FileNotFoundError:
+        return None
     except Exception as exc:
         logger.debug("Не удалось расшифровать файл учетных данных (%s)", type(exc).__name__)
     return None
@@ -90,48 +93,63 @@ def save_credentials_to_keyring(
     """Сохраняет логин и пароль в отдельной записи keyring для указанного профиля.
 
     Raises:
-        ConfigurationError: Хранилище не подтвердило запись профиля.
+        ConfigurationError: Хранилище не подтвердило запись.
+        KeyringError: Системное хранилище недоступно.
     """
     data = _Credentials(user=username, password=password, profile_key=profile_key)
     payload = data.model_dump_json(exclude_none=True)
-    service = _service(profile_key)
-    keyring.set_password(service, KEYRING_AUTH_ACCOUNT, payload)
-    if profile_key and keyring.get_password(service, KEYRING_AUTH_ACCOUNT) != payload:
-        raise ConfigurationError("Связка ключей не подтвердила сохранение пароля.")
+    write_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT, payload)
 
 
 def load_credentials_from_keyring(*, profile_key: str | None = None) -> Optional[tuple[str, str]]:
     """Возвращает реквизиты из keyring указанного профиля или None при недоступности."""
     try:
-        raw = keyring.get_password(_service(profile_key), KEYRING_AUTH_ACCOUNT)
+        raw = read_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT)
         return _decode(raw, profile_key) if raw else None
     except Exception as exc:
         logger.debug("Ошибка чтения учетных данных из keyring (%s)", type(exc).__name__)
         return None
 
 
-def clear_profile_password(profile_key: str) -> None:
-    """Удаляет пароль профиля из keyring. Ошибки хранилища передаются вызывающему."""
-    service = _service(profile_key)
-    if keyring.get_password(service, KEYRING_AUTH_ACCOUNT) is not None:
-        keyring.delete_password(service, KEYRING_AUTH_ACCOUNT)
+def clear_profile_password(profile_key: str | None) -> None:
+    """Удаляет пароль из keyring с проверкой результата. Ошибки службы передаются вызывающему."""
+    delete_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT)
 
 
-def clear_stored_credentials(file_path: Path) -> None:
-    """Удаляет сохраненные учетные данные как из системного `keyring`, так и из файла на диске.
+def clear_stored_credentials(file_path: Path, *, should_clear_keyring: bool | None = None) -> None:
+    """Удаляет пароль default из доступного keyring и файла. Ошибки удаления передаются выше."""
+    if should_clear_keyring is None:
+        should_clear_keyring = is_keyring_available(is_strict=True)
+    if should_clear_keyring:
+        clear_profile_password(None)
+    file_path.unlink(missing_ok=True)
 
-    Args:
-        file_path: Путь к зашифрованному файлу учетных данных для удаления.
+
+def has_stored_credentials(
+    backend: Literal["auto", "file", "keyring"], path: Path, profile_key: str | None
+) -> bool:
+    """Проверяет доступность пароля для auth status без подавления ошибок чтения.
+
+    Raises:
+        ConfigurationError: Запись повреждена или принадлежит другому профилю.
+        KeyringError: Системная служба недоступна.
+        OSError: Невозможно прочитать файл.
     """
+    raw: bytes | str | None = None
+    if backend == "keyring" or (backend == "auto" and is_keyring_available(is_strict=True)):
+        raw = read_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT)
+        if raw is None and backend == "keyring":
+            return False
     try:
-        keyring.delete_password(KEYRING_AUTH_SERVICE, KEYRING_AUTH_ACCOUNT)
-    except Exception as exc:
-        logger.debug("Запись учётных данных в keyring не удалена (%s)", type(exc).__name__)
-
-    try:
-        file_path.unlink(missing_ok=True)
-    except OSError as exc:
-        logger.warning("Не удалось удалить файл учётных данных (%s)", type(exc).__name__)
+        if raw is None:
+            content = read_private(path, _MAX_CREDENTIAL_BYTES)
+            raw = get_host_cipher().decrypt(content)
+        _decode(raw, profile_key)
+        return True
+    except FileNotFoundError:
+        return False
+    except (InvalidToken, ValidationError):
+        raise ConfigurationError("Не удалось проверить сохранённые учётные данные.") from None
 
 
 def get_credentials(
