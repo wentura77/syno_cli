@@ -9,6 +9,8 @@ from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from rich.text import Text
+
 from syno_cli import SynoDSM, __version__
 
 _TIMEOUT_SECONDS = 30
@@ -42,7 +44,9 @@ def _check_cli(expected: str, cwd: Path) -> None:
     for entry in ([cli], [sys.executable, "-I", "-m", "syno_cli"]):
         if _run([*entry, "--version"], cwd) != f"syno_cli {expected}":
             raise RuntimeError("Версия CLI расходится с версией проекта.")
-    if "--version" not in _run([cli, "--help"], cwd):
+    # В GitHub Actions Typer может вставлять ANSI-коды между дефисами одной опции.
+    help_text = Text.from_ansi(_run([cli, "--help"], cwd)).plain
+    if "--version" not in help_text.split():
         raise RuntimeError("В справке CLI отсутствует --version.")
     args = [cli, "--profile", "default", "--non-interactive", "--output", "json"]
     if json.loads(_run([*args, "profile", "current"], cwd)) != {"selected": "default"}:
