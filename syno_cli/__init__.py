@@ -1,5 +1,6 @@
 """Synology DSM Python SDK & CLI."""
 
+from syno_cli._version import __version__
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.client.core import SynoCoreClient
 from syno_cli.client.docker import SynoDockerClient
@@ -45,6 +46,7 @@ from syno_cli.profiles import ProfileStore
 from syno_cli.vm_planning import plan_guest
 
 __all__ = [
+    "__version__",
     "SynoDSM",
     "NetworkPolicy",
     "check_health",

@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: ['**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -34,6 +35,15 @@ jobs:
       - name: Install tools
         run: python -m pip install "poetry==${{ env.POETRY_VERSION }}"
       - run: poetry check --lock --strict
+      - name: Check release tag and latest changelog entry
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(poetry version --short)
+          latest=$(awk '/^## \[/{print $2; exit}' CHANGELOG.md)
+          if [[ "$GITHUB_REF_NAME" != "v$version" || "$latest" != "[$version]" ]]; then
+            echo "::error::Release tag, pyproject.toml and latest changelog version must match."
+            exit 1
+          fi
       - run: poetry install --no-root
       - run: poetry run ruff check syno_cli tests
       - run: poetry run ruff format --check syno_cli tests
@@ -43,17 +53,25 @@ jobs:
         run: |
           site_packages=$(poetry run python -c "import sysconfig; print(sysconfig.get_path('purelib'))")
           pipx run --spec pip-audit==2.10.1 pip-audit --path "$site_packages" --progress-spinner off
-      - name: Build and verify installed wheel
+      - name: Build and verify each distribution in a clean environment
         run: |
-          poetry build
-          poetry run python -m pip install --no-deps dist/*.whl
-          poetry run python -m pip check
-          poetry run python -I -c "from syno_cli import SynoDSM"
-          poetry run syno_cli --help
+          packages="$RUNNER_TEMP/packages"
+          poetry build --output "$packages"
+          version=$(poetry version --short)
+          for package in "$packages"/*.whl "$packages"/*.tar.gz; do
+            sandbox=$(mktemp -d "$RUNNER_TEMP/syno-XXXXXXXX")
+            python -m venv "$sandbox/venv"
+            interpreter="$sandbox/venv/bin/python"
+            "$interpreter" -m pip install --disable-pip-version-check --timeout 30 --retries 2 "$package"
+            "$interpreter" -m pip check
+            "$interpreter" -I tests/check_distribution.py "$version"
+          done
+          cd "$packages"
+          sha256sum -- *.whl *.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: distributions
-          path: dist/
+          path: ${{ runner.temp }}/packages/
           if-no-files-found: error
           retention-days: 7
 

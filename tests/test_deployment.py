@@ -215,13 +215,16 @@ def test_bad_yaml_is_private(tmp_path: Path) -> None:
     assert result.exit_code == 3 and secret not in result.output
 
 
-def test_cli_wire_format(tmp_path: Path) -> None:
-    """Форма POST передаёт точные значения, скрытые при выводе подтверждения DSM."""
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_cli_wire_format(tmp_path: Path, newline: str) -> None:
+    """Форма POST сохраняет переводы строк Compose и .env независимо от ОС."""
     secret = token_urlsafe()
+    env_content = f"KEY={secret}{newline}MODE=default"
+    compose_content = COMPOSE.replace("\n", newline)
     env = tmp_path / ".env"
-    env.write_text(f"KEY={secret}\nMODE=default")
+    env.write_bytes(env_content.encode("utf-8"))
     source = tmp_path / "compose.yml"
-    source.write_text(COMPOSE)
+    source.write_bytes(compose_content.encode("utf-8"))
     requests: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -259,7 +262,8 @@ def test_cli_wire_format(tmp_path: Path) -> None:
     ]
     assert [p["protocol"] for p in json.loads(run["port_bindings"])] == ["udp", "tcp"]
     assert project["share_path"] == "/nas/app"
-    assert project["content"] == COMPOSE and project["env_content"] == env.read_text()
+    assert project["content"] == compose_content
+    assert project["env_content"] == env_content
 
 
 @pytest.mark.parametrize(

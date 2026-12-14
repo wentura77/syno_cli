@@ -8,6 +8,7 @@ from pathlib import Path
 
 import typer
 
+from syno_cli._version import __version__
 from syno_cli.commands.output import OutputFormat, configure_output, require_prompt
 from syno_cli.config import SynoSettings
 from syno_cli.exceptions import ConfigurationError
@@ -17,6 +18,12 @@ from syno_cli.models.profile import DEFAULT_PROFILE, profile_name
 from syno_cli.profiles import ProfileStore, resolve_settings
 
 _DEFAULT_NETWORK = NetworkPolicy()
+
+
+def _show_version(value: bool) -> None:
+    if value:
+        typer.echo(f"syno_cli {__version__}")
+        raise typer.Exit()
 
 
 def _seconds(value: float) -> float:
@@ -87,6 +94,13 @@ def select_connection() -> SelectedConnection:
 
 def configure_connection(
     ctx: typer.Context,
+    should_show_version: bool = typer.Option(
+        False,
+        "--version",
+        callback=_show_version,
+        is_eager=True,
+        help="Показать версию CLI и SDK и выйти без подключения к NAS.",
+    ),
     output: OutputFormat = typer.Option(
         OutputFormat.TEXT, "--output", help="Формат результата. JSONL разделяет элементы списка."
     ),
