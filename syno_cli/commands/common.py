@@ -11,7 +11,9 @@ from keyring.errors import KeyringError
 from pydantic import BaseModel, ValidationError
 from rich.console import Console
 
-from syno_cli.constants import ExitCode
+from syno_cli.client.auth import AUTH_API
+from syno_cli.client.discovery import INFO_API
+from syno_cli.constants import DSM_ERR_API_NOT_EXISTS, DSM_ERR_UNKNOWN, ExitCode
 from syno_cli.exceptions import (
     DSM_ERROR_CODES,
     ComposeFileNotFoundError,
@@ -74,6 +76,19 @@ def _network_message(exc: httpx.HTTPError | OSError) -> str:
     return "Ошибка соединения с NAS или доступа к файлу."
 
 
+def _api_message(exc: DsmApiError) -> str:
+    if isinstance(exc, DsmBatchError):
+        return f"Задачи Download Station с ошибками — {exc.failed_count}."
+    if exc.api_name == INFO_API and exc.code == DSM_ERR_UNKNOWN:
+        return "Не удалось получить карту API DSM. Проверьте адрес NAS и путь /webapi/query.cgi."
+    if exc.api_name == AUTH_API and not isinstance(exc, DsmAuthError):
+        if exc.code == DSM_ERR_API_NOT_EXISTS:
+            return "В карте DSM отсутствует SYNO.API.Auth."
+        if exc.code == DSM_ERR_UNKNOWN:
+            return "Проверьте путь и максимальную версию SYNO.API.Auth в карте DSM."
+    return DSM_ERROR_CODES.get(exc.code, "Ошибка Synology DSM API")
+
+
 def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
     """Форматирует перехваченное исключение в stderr и возвращает код выхода процесса.
 
@@ -87,9 +102,7 @@ def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
     if isinstance(exc, DsmApiError):
         is_auth_error = isinstance(exc, DsmAuthError)
         error_type = "AuthError" if is_auth_error else "DsmApiError"
-        detail = DSM_ERROR_CODES.get(exc.code, "Ошибка Synology DSM API")
-        if isinstance(exc, DsmBatchError):
-            detail = f"Задачи Download Station с ошибками — {exc.failed_count}."
+        detail = _api_message(exc)
         exit_code = int(ExitCode.AUTH_ERROR if is_auth_error else ExitCode.API_ERROR)
     elif isinstance(exc, KeyringError):
         error_type, detail = (

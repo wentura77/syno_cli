@@ -10,6 +10,7 @@ from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.config import SynoSettings
 from syno_cli.config import __getattr__ as __getattr__
 from syno_cli.constants import ExitCode
+from syno_cli.diagnostics import ConnectionReport, diagnose_connection
 from syno_cli.exceptions import (
     ConfigurationError,
     DsmApiError,
@@ -26,6 +27,8 @@ __all__ = [
     "SynoDSM",
     "ProfileStore",
     "ConnectionProfile",
+    "ConnectionReport",
+    "diagnose_connection",
     "BaseSynoClient",
     "SynoCoreClient",
     "SynoFileStationClient",

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import typer
 
+from syno_cli.exceptions import ConfigurationError
 from syno_cli.facade import SynoDSM
 from syno_cli.models.profile import DEFAULT_PROFILE, profile_name
 from syno_cli.profiles import ProfileStore
@@ -56,6 +57,16 @@ def selected_profile() -> str:
 def selected_ca() -> Path | None:
     """Возвращает путь CA, явно переданный текущей команде."""
     return _options.get().ca_cert
+
+
+def diagnostic_profile() -> str:
+    """Возвращает профиль для проверки HTTPS или вызывает ConfigurationError при конфликте."""
+    options = _options.get()
+    if options.is_insecure:
+        raise ConfigurationError("doctor проверяет сертификат NAS. Уберите --insecure.")
+    if options.should_prompt_otp:
+        raise ConfigurationError("doctor работает без входа в DSM. Уберите --otp.")
+    return options.selected()
 
 
 def create_client(ctx: typer.Context | None = None) -> SynoDSM:

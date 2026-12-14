@@ -63,6 +63,7 @@ syno_cli/
 │   ├── __init__.py                 # Публичный экспорт SDK (SynoDSM, клиенты, исключения)
 │   ├── config.py                   # Конфигурация подключения (Pydantic Settings, platformdirs)
 │   ├── profiles.py                 # Хранение и выбор профилей NAS
+│   ├── diagnostics.py              # Проверка HTTPS и карты API без входа в DSM
 │   ├── profile_access.py           # Управление паролем и сессией профиля
 │   ├── private_files.py            # Закрытые файлы и атомарная замена
 │   ├── constants.py                # Протокольные константы DSM, таймауты, размеры буферов, ExitCode
@@ -102,7 +103,7 @@ syno_cli/
 │   │   ├── completion.py           # Автодополнение удаленных путей NAS по клавише Tab
 │   │   ├── profile_cmd.py          # Управление профилями NAS
 │   │   ├── auth_cmd.py             # Команды управления учетными данными (syno auth)
-│   │   ├── system_cmd.py           # Команды мониторинга состояния и дисков (status, storage)
+│   │   ├── system_cmd.py           # Диагностика подключения и мониторинг (doctor, status, storage)
 │   │   ├── logs_cmd.py             # Команды просмотра системных журналов (syno logs)
 │   │   ├── docker_cmd.py           # Команды управления контейнерами и Compose (syno docker)
 │   │   ├── vm_cmd.py               # Команды управления виртуализацией (syno vm)
@@ -136,6 +137,7 @@ syno_cli/
 ```bash
 poetry install
 poetry run syno_cli init
+poetry run syno_cli doctor
 poetry run syno_cli auth store
 poetry run syno_cli auth status
 poetry run syno_cli status
@@ -143,7 +145,23 @@ poetry run syno_cli status
 
 Команда `init` спрашивает DNS-имя или IP-адрес NAS и порт HTTPS. Она создаёт пользовательский `config.env` (в Linux обычно `~/.config/syno-cli/config.env`) с правами `0600` в POSIX-системах. Существующий файл сохраняется без изменений. Команда `auth store` отдельно спрашивает имя пользователя и пароль. Вводите пароль по запросу, чтобы он не попал в историю команд и список процессов.
 
-Команда `auth status` показывает локальные настройки. Для проверки соединения используйте `status`. Прямое подключение к NAS требует адреса и учётных данных. При их отсутствии CLI завершается с кодом 3 до сетевого запроса.
+Команда `auth status` показывает локальные настройки. Для проверки входа и чтения системных показателей используйте `status`. Если адрес или учётные данные отсутствуют, `status` завершается с кодом 3 до сетевого запроса.
+
+### Проверка подключения без пароля
+
+После `init` или `profile add` выполните `doctor`. Команда проверяет сертификат и имя сервера, запрашивает публичную карту API DSM и проверяет путь и максимальную версию `SYNO.API.Auth`. Она не читает хранилища паролей и сессий, не отправляет реквизиты DSM и не выполняет вход.
+
+```bash
+syno_cli doctor
+syno_cli --ca-cert ./nas-ca.pem doctor --json
+syno_cli --profile home doctor
+```
+
+Для проверки нужен HTTPS. Флаги `--insecure` и `--otp` несовместимы с `doctor`. Команда делает один GET к `/webapi/query.cgi` с общим таймаутом 15 секунд. Если обратный прокси скрывает этот путь или перенаправляет запрос на страницу входа, проверьте настройки прокси.
+
+При успехе `--json` выводит в stdout имя профиля (`profile`), общее число записей (`api_count`), максимальную версию API входа (`auth_max_version`) и список основных интерфейсов SDK, объявленных DSM (`advertised_apis`). Отсутствие дополнительного пакета не считается ошибкой. Наличие интерфейса в карте не гарантирует права доступа.
+
+При ошибке JSON выводится в stderr. Код завершения 1 означает отказ в доступе, 2 — ошибку API или некорректную карту, 3 — ошибку настроек, 4 — сбой сети, TLS или HTTP.
 
 ### Несколько NAS
 
@@ -151,6 +169,7 @@ poetry run syno_cli status
 
 ```bash
 syno_cli profile add home --host nas.home
+syno_cli --profile home doctor
 syno_cli --profile home auth store
 syno_cli --profile home status
 
@@ -403,6 +422,19 @@ if __name__ == "__main__":
 ### Именованные подключения в SDK
 
 Выбор `profile use` и переменная `SYNO_PROFILE` действуют только на CLI. В Python указывайте имя явно в `SynoDSM(profile="home")` или `BaseSynoClient(profile="home")`. Клиенты без имени сохраняют прежнее поведение.
+
+Для проверки подключения перед входом вызовите `diagnose_connection`. Функция возвращает типизированный `ConnectionReport`. При необходимости передайте дополнительный файл CA через `ca_cert=Path("nas-ca.pem")` из модуля `pathlib`.
+
+```python
+import asyncio
+
+from syno_cli import diagnose_connection
+
+report = asyncio.run(diagnose_connection(profile="home"))
+print(report.auth_max_version, report.advertised_apis)
+```
+
+После сохранения учётных данных можно запросить состояние двух NAS параллельно.
 
 ```python
 import asyncio
