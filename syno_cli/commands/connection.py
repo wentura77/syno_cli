@@ -1,15 +1,16 @@
 """Параметры подключения на время одного вызова Typer."""
 
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import typer
 
+from syno_cli.config import SynoSettings
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.facade import SynoDSM
 from syno_cli.models.profile import DEFAULT_PROFILE, profile_name
-from syno_cli.profiles import ProfileStore
+from syno_cli.profiles import ProfileStore, resolve_settings
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,42 @@ class _Options:
 
 
 _options = ContextVar("cli_connection", default=_Options())
+
+
+def _prompt_otp() -> str:
+    code = typer.prompt("Код DSM", hide_input=True, err=True)
+    if not isinstance(code, str) or not code.strip():
+        raise ConfigurationError("Укажите непустой код DSM.")
+    return code
+
+
+@dataclass(frozen=True)
+class SelectedConnection:
+    """Снимок адреса и настроек NAS на момент предварительного просмотра."""
+
+    profile: str
+    settings: SynoSettings = field(repr=False)
+    is_insecure: bool
+    should_prompt_otp: bool
+
+    def create_client(self) -> SynoDSM:
+        """Создаёт клиент для показанного адреса. Неполные настройки вызывают ConfigurationError."""
+        settings = self.settings.model_copy()
+        if self.should_prompt_otp:
+            settings.otp_code = _prompt_otp()
+        return SynoDSM(settings=settings, is_insecure=self.is_insecure)
+
+
+def select_connection() -> SelectedConnection:
+    """Фиксирует параметры без доступа к хранилищам. Отсутствие адреса вызывает ConfigurationError."""
+    options = _options.get()
+    profile = options.selected()
+    settings = resolve_settings(
+        profile, None, {"ca_cert": options.ca_cert} if options.ca_cert else {}
+    )
+    if not settings.host:
+        raise ConfigurationError("Укажите адрес NAS в SYNO_HOST или выполните syno_cli init.")
+    return SelectedConnection(profile, settings, options.is_insecure, options.should_prompt_otp)
 
 
 def configure_connection(
@@ -84,7 +121,7 @@ def create_client(ctx: typer.Context | None = None) -> SynoDSM:
     name = options.selected()
     if name == DEFAULT_PROFILE and not options.should_prompt_otp:
         return SynoDSM(ca_cert=options.ca_cert, is_insecure=options.is_insecure)
-    code = typer.prompt("Код DSM", hide_input=True, err=True) if options.should_prompt_otp else None
+    code = _prompt_otp() if options.should_prompt_otp else None
     return SynoDSM(
         profile=name, ca_cert=options.ca_cert, is_insecure=options.is_insecure, otp_code=code
     )

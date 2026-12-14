@@ -15,6 +15,7 @@ from syno_cli.constants import (
     UPLOAD_WRITE_TIMEOUT_SEC,
 )
 from syno_cli.models.base import ApiData
+from syno_cli.models.deletion import deletion_path
 from syno_cli.models.files import CopyStatus, FileEntry, SharingResult
 
 
@@ -242,16 +243,19 @@ class SynoFileStationClient:
         """Удаляет указанный файл или директорию на хранилище Synology.
 
         Args:
-            path: Полный путь к удаляемому объекту в File Station.
+            path: Путь внутри общей папки File Station.
 
         Returns:
             ApiData: Ответ сервера.
+
+        Raises:
+            ConfigurationError: Путь неоднозначен или указывает на корневой каталог.
         """
         return await self.base.request(
             "SYNO.FileStation.Delete",
             "delete",
             version=2,
-            params={"path": [_normalize_remote_path(path)]},
+            params={"path": [deletion_path(path)]},
             http_method="POST",
         )
 

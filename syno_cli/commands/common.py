@@ -7,6 +7,7 @@ from functools import wraps
 from typing import Any, Callable, Coroutine, Optional, ParamSpec, TypeAlias, TypeVar
 
 import httpx
+import typer
 from keyring.errors import KeyringError
 from pydantic import BaseModel, ValidationError
 from rich.console import Console
@@ -89,6 +90,28 @@ def _api_message(exc: DsmApiError) -> str:
     return DSM_ERROR_CODES.get(exc.code, "Ошибка Synology DSM API")
 
 
+def _classify_error(exc: Exception) -> tuple[str, str, ExitCode]:
+    if isinstance(exc, DsmAuthError):
+        return "AuthError", _api_message(exc), ExitCode.AUTH_ERROR
+    if isinstance(exc, DsmApiError):
+        return "DsmApiError", _api_message(exc), ExitCode.API_ERROR
+    if isinstance(exc, typer.Abort):
+        return "Cancelled", "Операция отменена.", ExitCode.CANCELLED
+    if isinstance(exc, KeyringError):
+        return (
+            "ConfigurationError",
+            "Системная связка ключей недоступна. Проверьте keyring.",
+            ExitCode.VALIDATION_ERROR,
+        )
+    if isinstance(exc, ConfigurationError):
+        return "ConfigurationError", str(exc), ExitCode.VALIDATION_ERROR
+    if isinstance(exc, ValidationError):
+        return "ValidationError", "Ошибка схемы данных.", ExitCode.VALIDATION_ERROR
+    if isinstance(exc, (httpx.HTTPError, OSError)):
+        return "NetworkError", _network_message(exc), ExitCode.NETWORK_ERROR
+    return "UnexpectedError", "Непредвиденный сбой.", ExitCode.UNEXPECTED_ERROR
+
+
 def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
     """Форматирует перехваченное исключение в stderr и возвращает код выхода процесса.
 
@@ -99,30 +122,7 @@ def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
     Returns:
         int: Код завершения процесса из `ExitCode`.
     """
-    if isinstance(exc, DsmApiError):
-        is_auth_error = isinstance(exc, DsmAuthError)
-        error_type = "AuthError" if is_auth_error else "DsmApiError"
-        detail = _api_message(exc)
-        exit_code = int(ExitCode.AUTH_ERROR if is_auth_error else ExitCode.API_ERROR)
-    elif isinstance(exc, KeyringError):
-        error_type, detail = (
-            "ConfigurationError",
-            "Системная связка ключей недоступна. Проверьте keyring.",
-        )
-        exit_code = int(ExitCode.VALIDATION_ERROR)
-    elif isinstance(exc, ConfigurationError):
-        error_type, detail = "ConfigurationError", str(exc)
-        exit_code = int(ExitCode.VALIDATION_ERROR)
-    elif isinstance(exc, ValidationError):
-        error_type, detail = "ValidationError", "Ошибка схемы данных."
-        exit_code = int(ExitCode.VALIDATION_ERROR)
-    elif isinstance(exc, (httpx.HTTPError, OSError)):
-        error_type, detail = "NetworkError", _network_message(exc)
-        exit_code = int(ExitCode.NETWORK_ERROR)
-    else:
-        error_type, detail = "UnexpectedError", "Непредвиденный сбой."
-        exit_code = int(ExitCode.UNEXPECTED_ERROR)
-
+    error_type, detail, exit_code = _classify_error(exc)
     err_payload: dict[str, str | int] = {"error": error_type, "detail": detail}
     if isinstance(exc, DsmApiError):
         err_payload["code"] = exc.code
@@ -131,7 +131,7 @@ def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
         sys.stderr.write(json.dumps(err_payload, ensure_ascii=False) + "\n")
     else:
         error_console.print(detail, style="bold red", markup=False)
-    return exit_code
+    return int(exit_code)
 
 
 def cli_command(

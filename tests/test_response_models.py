@@ -164,8 +164,11 @@ def test_cli_batch_failure(tmp_path: Path, action: str) -> None:
     nas = SynoDSM(settings=mock_settings(tmp_path / "sid"), transport=httpx.MockTransport(handler))
     nas.base.sid = "active"
     nas.base.api_map = {"SYNO.DownloadStation.Task": {}}
-    with patch("syno_cli.commands.download_cmd.create_client", return_value=nas):
-        result = CliRunner().invoke(app, ["download", action, "first,second", "--json"])
+    args = ["download", action, "first,second", "--json"]
+    if action == "delete":
+        args.append("--yes")
+    with patch("syno_cli.commands.connection.SynoDSM", return_value=nas):
+        result = CliRunner().invoke(app, args, env={"SYNO_HOST": "mock-nas"})
     assert calls == [action]
     assert result.exit_code == ExitCode.API_ERROR
     assert result.stdout == ""

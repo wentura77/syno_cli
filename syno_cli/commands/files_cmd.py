@@ -16,6 +16,8 @@ from rich.progress import (
 from syno_cli.commands.common import CommandResult, cli_command, console
 from syno_cli.commands.completion import complete_remote_path
 from syno_cli.commands.connection import create_client
+from syno_cli.commands.deletion import ConfirmOption, DryRunOption, run_deletion
+from syno_cli.models.deletion import Deletion
 from syno_cli.views.tables import render_files
 
 files_app = typer.Typer(help="Управление файлами и папками на хранилище (File Station).")
@@ -240,29 +242,34 @@ async def files_download(
     )
 
 
-@files_app.command("rm")
-@cli_command(spinner_message="Удаление объекта на NAS...")
+@files_app.command(
+    "rm", help="Удалить файл или папку внутри общей папки. Для скриптов укажите --yes."
+)
+@cli_command()
 async def files_rm(
     remote_path: str = typer.Argument(
         ...,
         autocompletion=complete_remote_path,
         help="Путь к удаляемому файлу или папке на NAS",
     ),
+    is_confirmed: ConfirmOption = False,
+    is_dry_run: DryRunOption = False,
     json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
 ) -> CommandResult:
     """Удалить файл или папку на хранилище Synology NAS.
 
     Args:
         remote_path: Путь к удаляемому объекту в File Station.
+        is_confirmed: Подтверждение удаления через --yes.
+        is_dry_run: Предварительный просмотр без обращения к NAS.
         json_output: Флаг вывода в формате JSON.
 
     Returns:
-        CommandResult: Ответ DSM и колбэк подтверждения.
+        CommandResult: План или ответ DSM и функция вывода.
     """
-    _ = json_output
-    async with create_client() as nas:
-        res = await nas.files.delete_path(remote_path)
-        return (
-            res,
-            lambda _: console.print(f"[bold red]✓ Удалено: {remote_path}[/bold red]"),
-        )
+    return await run_deletion(
+        Deletion.file(remote_path),
+        is_confirmed=is_confirmed,
+        is_dry_run=is_dry_run,
+        is_json=json_output,
+    )

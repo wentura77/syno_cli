@@ -58,3 +58,4 @@ class ExitCode(IntEnum):
     VALIDATION_ERROR = 3
     NETWORK_ERROR = 4
     UNEXPECTED_ERROR = 5
+    CANCELLED = 6

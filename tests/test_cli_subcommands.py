@@ -86,7 +86,9 @@ def test_cli_files_ls_and_mkdir_and_rm() -> None:
         assert "создана" in res_mkdir.stdout
 
         # rm
-        res_rm = runner.invoke(app, ["files", "rm", "/volume1/data/old.tar"])
+        res_rm = runner.invoke(
+            app, ["files", "rm", "/volume1/data/old.tar", "--yes"], env={"SYNO_HOST": "nas.invalid"}
+        )
         assert res_rm.exit_code == ExitCode.SUCCESS
         assert "Удалено" in res_rm.stdout
 
@@ -195,7 +197,9 @@ def test_cli_docker_run_and_lifecycle() -> None:
         assert runner.invoke(app, ["docker", "stop", "web"]).exit_code == ExitCode.SUCCESS
         assert runner.invoke(app, ["docker", "restart", "web"]).exit_code == ExitCode.SUCCESS
 
-        res_rm = runner.invoke(app, ["docker", "rm", "web", "--force"])
+        res_rm = runner.invoke(
+            app, ["docker", "rm", "web", "--force", "--yes"], env={"SYNO_HOST": "nas.invalid"}
+        )
         assert res_rm.exit_code == ExitCode.SUCCESS
         inst.docker.delete_container.assert_awaited_with("web", force=True)
 
@@ -271,7 +275,9 @@ def test_cli_download_commands() -> None:
         assert runner.invoke(app, ["download", "pause", "t1"]).exit_code == ExitCode.SUCCESS
         assert runner.invoke(app, ["download", "resume", "t1"]).exit_code == ExitCode.SUCCESS
 
-        res_del = runner.invoke(app, ["download", "delete", "t1", "--force"])
+        res_del = runner.invoke(
+            app, ["download", "delete", "t1", "--force", "--yes"], env={"SYNO_HOST": "nas.invalid"}
+        )
         assert res_del.exit_code == ExitCode.SUCCESS
         inst.downloads.delete_task.assert_awaited_with("t1", force_complete=True)
 

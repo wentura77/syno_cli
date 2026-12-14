@@ -6,6 +6,8 @@ import typer
 
 from syno_cli.commands.common import CommandResult, cli_command, console
 from syno_cli.commands.connection import create_client
+from syno_cli.commands.deletion import ConfirmOption, DryRunOption, run_deletion
+from syno_cli.models.deletion import Deletion
 from syno_cli.models.downloads import ensure_tasks_succeeded
 from syno_cli.views.tables import render_downloads
 
@@ -60,11 +62,15 @@ async def download_add(
         )
 
 
-@download_app.command("delete")
-@cli_command(spinner_message="Удаление задачи из Download Station...")
+@download_app.command(
+    "delete", help="Удалить задачи Download Station по ID. Для скриптов укажите --yes."
+)
+@cli_command()
 async def download_delete(
     task_id: str = typer.Argument(..., help="ID задачи (например, dbid_1)"),
     force: bool = typer.Option(False, "--force", "-f", help="Принудительно удалить"),
+    is_confirmed: ConfirmOption = False,
+    is_dry_run: DryRunOption = False,
     json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
 ) -> CommandResult:
     """Удалить задачу из очереди Download Station.
@@ -72,19 +78,19 @@ async def download_delete(
     Args:
         task_id: Идентификатор задачи.
         force: Принудительное завершение.
+        is_confirmed: Подтверждение удаления через --yes.
+        is_dry_run: Предварительный просмотр без обращения к NAS.
         json_output: Флаг вывода в формате JSON.
 
     Returns:
-        CommandResult: Ответ DSM и колбэк подтверждения.
+        CommandResult: План или ответ DSM и функция вывода.
     """
-    _ = json_output
-    async with create_client() as nas:
-        res = await nas.downloads.delete_task(task_id, force_complete=force)
-        ensure_tasks_succeeded(res)
-        return (
-            res,
-            lambda _: console.print(f"[bold red]✓ Задача '{task_id}' удалена[/bold red]"),
-        )
+    return await run_deletion(
+        Deletion.tasks(task_id, force),
+        is_confirmed=is_confirmed,
+        is_dry_run=is_dry_run,
+        is_json=json_output,
+    )
 
 
 @download_app.command("pause")

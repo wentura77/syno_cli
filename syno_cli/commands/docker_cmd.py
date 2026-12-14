@@ -8,8 +8,10 @@ import typer
 from syno_cli.commands.common import CommandResult, cli_command, console
 from syno_cli.commands.completion import complete_container_names
 from syno_cli.commands.connection import create_client
+from syno_cli.commands.deletion import ConfirmOption, DryRunOption, run_deletion
 from syno_cli.constants import DEFAULT_DOCKER_LOG_TAIL
 from syno_cli.exceptions import ComposeFileNotFoundError
+from syno_cli.models.deletion import Deletion
 from syno_cli.views.tables import (
     render_docker_containers,
     render_docker_images,
@@ -252,8 +254,8 @@ async def docker_restart(
         )
 
 
-@docker_app.command("rm")
-@cli_command(spinner_message="Удаление контейнера...")
+@docker_app.command("rm", help="Удалить контейнер Docker. Для скриптов укажите --yes.")
+@cli_command()
 async def docker_rm(
     name: str = typer.Argument(
         ..., autocompletion=complete_container_names, help="Имя удаляемого контейнера"
@@ -261,6 +263,8 @@ async def docker_rm(
     force: bool = typer.Option(
         False, "--force", "-f", help="Принудительно удалить работающий контейнер"
     ),
+    is_confirmed: ConfirmOption = False,
+    is_dry_run: DryRunOption = False,
     json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
 ) -> CommandResult:
     """Удалить контейнер с Synology NAS.
@@ -268,18 +272,19 @@ async def docker_rm(
     Args:
         name: Имя контейнера.
         force: Принудительное удаление.
+        is_confirmed: Подтверждение удаления через --yes.
+        is_dry_run: Предварительный просмотр без обращения к NAS.
         json_output: Флаг вывода в формате JSON.
 
     Returns:
-        CommandResult: Ответ DSM и колбэк подтверждения.
+        CommandResult: План или ответ DSM и функция вывода.
     """
-    _ = json_output
-    async with create_client() as nas:
-        result = await nas.docker.delete_container(name, force=force)
-        return (
-            result,
-            lambda _: console.print(f"[bold red]✓ Контейнер '{name}' удален[/bold red]"),
-        )
+    return await run_deletion(
+        Deletion.container(name, force),
+        is_confirmed=is_confirmed,
+        is_dry_run=is_dry_run,
+        is_json=json_output,
+    )
 
 
 @docker_app.command("inspect")
