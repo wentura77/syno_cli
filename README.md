@@ -123,6 +123,8 @@ syno_cli/
 │   │   ├── __init__.py
 │   │   ├── main.py                 # Корневая точка входа Typer CLI
 │   │   ├── common.py               # Единый декоратор @cli_command, CommandResult и диспетчер ошибок
+│   │   ├── output.py               # Форматы text, JSON, JSON Lines и режим диалогов
+│   │   ├── inputs.py               # Ввод адреса NAS и учётных данных
 │   │   ├── completion.py           # Автодополнение удаленных путей NAS по клавише Tab
 │   │   ├── connection.py           # Выбор профиля и фиксация параметров подключения
 │   │   ├── deletion.py             # Просмотр и подтверждение удаления
@@ -287,6 +289,40 @@ poetry run syno_cli --ca-cert ./nas-ca.pem status
 ---
 
 ## Справочник основных CLI-команд
+
+### Автоматизация и форматы вывода
+
+Задайте `--output` и `--non-interactive` перед командой. Для скриптов укажите профиль явно, чтобы смена текущего NAS не повлияла на сценарий.
+
+```bash
+syno_cli --profile office --non-interactive --output json status
+syno_cli --profile office --non-interactive --output jsonl docker ps
+syno_cli --non-interactive --output json health --target home --target office
+syno_cli --profile office --non-interactive --output json docker rm worker --dry-run
+```
+
+| Формат | Результат в stdout |
+| :--- | :--- |
+| `text` | Обычные таблицы и сообщения. Это значение по умолчанию. |
+| `json` | Один документ JSON. Прежний флаг `--json` (`-j`) после команды даёт тот же результат. |
+| `jsonl` | Каждый элемент верхнего списка занимает одну строку JSON Lines. Пустой список даёт пустой stdout. Объект со вложенными списками, например отчёт `health`, занимает одну строку целиком. |
+
+Локальный `--json` включает JSON при формате `text` и сохраняет выбранный `jsonl`. В обоих машинных форматах CLI отключает таблицы и индикаторы прогресса. При ошибке выполнения команды в stderr поступает объект с полями `error` и `detail`, а для ошибки DSM ещё и `code`. Справка и ошибки разбора аргументов Typer остаются текстовыми. Проверяйте код завершения. У `health` готовый отчёт поступает в stdout и при кодах 1–3.
+
+Флаг `--non-interactive` запрещает диалоги CLI. Если требуется подтверждение, укажите `--yes` после команды. Это относится и к `profile remove`. При отсутствии подтверждения или попытке запросить OTP либо пароль ссылки CLI завершится с кодом 3. Для предпросмотра через `--dry-run` ввод секретов не нужен. Сам выбор формата оставляет доступным явно запрошенный скрытый ввод через `--otp` и `files share create --password`.
+
+#### Настройка профиля без диалога
+
+```bash
+syno_cli --profile office --non-interactive --output json init --host nas.example.org
+syno_cli --profile office --non-interactive --output json auth store \
+  --user operator --password-stdin < /run/secrets/dsm_password
+syno_cli --profile office --non-interactive --output json auth status
+```
+
+Для `init` без диалога укажите `--host`. Порт HTTPS по умолчанию равен 5001. Для `auth store --password-stdin` нужен `--user`. Передайте одну непустую строку UTF-8 длиной до 64 КиБ из защищённого файла или канала. Закройте канал после записи. Завершающий LF или CRLF удаляется, пробелы сохраняются. CLI отклоняет ввод из терминала и сочетание с `--password`. Это позволяет исключить пароль из аргументов процесса и истории команд.
+
+В JSON команда `auth status` возвращает имя профиля, адрес NAS, тип хранилища и признак `has_credentials`. Наличие сохранённых реквизитов ещё не подтверждает успешный вход. Результаты других команд могут содержать конфиденциальные данные, например URL публичной ссылки. Ограничьте доступ к файлам вывода и журналам CI.
 
 ### Безопасное удаление
 

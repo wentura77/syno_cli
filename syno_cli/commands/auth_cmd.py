@@ -4,11 +4,12 @@ from pathlib import Path
 
 import typer
 
-from syno_cli.commands.common import console, local_command
+from syno_cli.commands.common import console, emit_output, local_command
+from syno_cli.commands.confirmation import JsonOption
 from syno_cli.commands.connection import selected_ca, selected_profile
+from syno_cli.commands.inputs import address, credentials
 from syno_cli.config import USER_CACHE_DIR, USER_CONFIG_DIR, USER_CONFIG_FILE, SynoSettings
 from syno_cli.config_file import create_config_file
-from syno_cli.constants import DEFAULT_HTTPS_PORT
 from syno_cli.credential_storage import (
     clear_stored_credentials,
     get_credentials,
@@ -26,107 +27,116 @@ auth_app = typer.Typer(
 )
 
 
-@auth_app.command("store")
-@local_command
-def auth_store(
-    username: str = typer.Option(
-        ..., "--user", "-u", prompt="Логин пользователя DSM", help="Имя пользователя DSM"
-    ),
-    password: str = typer.Option(
-        ...,
-        "--password",
-        "-p",
-        prompt="Пароль от Synology DSM",
-        hide_input=True,
-        confirmation_prompt=True,
-        help="Пароль пользователя DSM (скрытый ввод)",
-    ),
-    backend: str | None = typer.Option(
-        None,
-        "--backend",
-        "-b",
-        help="Бэкенд хранения: 'file' (шифрование с привязкой к ПК) или 'keyring' (связка ключей)",
-    ),
-) -> None:
-    """Зашифровать и сохранить логин и пароль Synology DSM для текущего компьютера.
-
-    Args:
-        username: Имя пользователя для входа в DSM.
-        password: Пароль пользователя (скрытый ввод).
-        backend: Целевой бэкенд хранения (`'file'` или `'keyring'`).
-    """
-    target = backend.strip().lower() if backend is not None else None
-    if not username.strip() or not password:
-        raise ConfigurationError("Укажите имя пользователя и непустой пароль.")
-    name = selected_profile()
+def _store(name: str, username: str, password: str, target: str | None) -> str:
     if name != DEFAULT_PROFILE:
         store_access(ProfileStore().settings(name), username, password, target)
-        console.print(f"Учётные данные сохранены для профиля {name}.")
-        return
+        return f"Учётные данные сохранены для профиля {name}."
     if target not in {None, "file", "keyring"}:
         raise ConfigurationError("Выберите хранилище file или keyring.")
     if target == "keyring":
         save_credentials_to_keyring(username, password)
-        console.print(
-            "[bold green]✓ Учетные данные успешно сохранены в системной связке ключей (keyring).[/bold green]"
-        )
-        return
+        return "✓ Учетные данные успешно сохранены в системной связке ключей (keyring)."
+    path = SynoSettings().credentials_file
+    save_credentials_to_file(username, password, path)
+    return f"✓ Учетные данные зашифрованы с привязкой к текущему ПК и сохранены в: {path}"
 
-    settings = SynoSettings()
-    cred_path = Path(settings.credentials_file)
-    save_credentials_to_file(username, password, cred_path)
-    console.print(
-        f"[bold green]✓ Учетные данные зашифрованы с привязкой к текущему ПК и сохранены в:[/bold green] {cred_path}"
+
+@auth_app.command("store")
+@local_command
+def auth_store(
+    username: str | None = typer.Option(None, "--user", "-u", help="Имя пользователя DSM"),
+    password: str | None = typer.Option(
+        None,
+        "--password",
+        "-p",
+        help="Пароль в аргументе виден другим процессам. Предпочтите скрытый ввод.",
+    ),
+    should_read_stdin: bool = typer.Option(
+        False, "--password-stdin", help="Прочитать пароль из stdin. Укажите --user."
+    ),
+    backend: str | None = typer.Option(None, "--backend", "-b", help="Хранилище file или keyring"),
+    json_output: JsonOption = False,
+) -> None:
+    """Сохранить логин и пароль выбранного NAS. Без параметров запрашивает их в терминале."""
+    name = selected_profile()
+    username, password = credentials(username, password, should_read_stdin, json_output)
+    target = backend.strip().lower() if backend is not None else None
+    message = _store(name, username, password, target)
+    emit_output(
+        {"profile": name, "stored": True},
+        json_output,
+        lambda _: console.print(message, style="bold green", markup=False),
     )
+
+
+def _clear(name: str) -> str:
+    if name != DEFAULT_PROFILE:
+        clear_access(ProfileStore().settings(name))
+        return f"Пароль и кэш сессии профиля {name} удалены."
+    settings = SynoSettings()
+    clear_stored_credentials(settings.credentials_file)
+    storage = get_session_storage(settings.session_backend, settings.session_file)
+    storage.clear()
+    settings.session_file.unlink(missing_ok=True)
+    return "✓ Зашифрованные учетные данные и кэш сессии полностью удалены."
 
 
 @auth_app.command("clear")
 @local_command
-def auth_clear() -> None:
+def auth_clear(json_output: JsonOption = False) -> None:
     """Удалить сохранённый пароль и кэш сессии выбранного профиля."""
     name = selected_profile()
-    if name != DEFAULT_PROFILE:
-        clear_access(ProfileStore().settings(name))
-        console.print(f"Пароль и кэш сессии профиля {name} удалены.")
-        return
-    settings = SynoSettings()
-    cred_path = Path(settings.credentials_file)
-    clear_stored_credentials(cred_path)
-
-    storage = get_session_storage(settings.session_backend, Path(settings.session_file))
-    storage.clear()
-    Path(settings.session_file).unlink(missing_ok=True)
-
-    console.print(
-        "[bold green]✓ Зашифрованные учетные данные и кэш сессии полностью удалены.[/bold green]"
+    message = _clear(name)
+    emit_output(
+        {"profile": name, "cleared": True},
+        json_output,
+        lambda _: console.print(message, style="bold green", markup=False),
     )
 
 
 @auth_app.command("status")
 @local_command
-def auth_status() -> None:
-    """Отобразить настройки и наличие пароля выбранного профиля."""
+def auth_status(json_output: JsonOption = False) -> None:
+    """Показать настройки и наличие пароля без вывода логина, пароля и сессии."""
     name = selected_profile()
-    if name != DEFAULT_PROFILE:
-        config = ProfileStore().settings(name)
-        credentials = get_credentials(
-            config.session_backend, config.credentials_file, profile_key=config.profile_key
+    config = SynoSettings() if name == DEFAULT_PROFILE else ProfileStore().settings(name)
+    has_creds = (
+        get_credentials(
+            config.session_backend,
+            config.credentials_file,
+            profile_key=None if name == DEFAULT_PROFILE else config.profile_key,
         )
-        console.print(f"Профиль: {name}\nАдрес NAS: {config.base_url}", markup=False)
-        console.print(
-            f"Хранилище: {config.session_backend}\nCA: {config.ca_cert or 'системные'}",
-            markup=False,
+        is not None
+    )
+    if json_output:
+        emit_output(
+            {
+                "profile": name,
+                "server": config.base_url,
+                "backend": config.session_backend,
+                "has_credentials": has_creds,
+            },
+            True,
         )
-        console.print(f"Пароль в хранилище: {'да' if credentials else 'нет'}")
         return
-    _default_status(SynoSettings())
+    _render_status(name, config, has_creds)
 
 
-def _default_status(settings: SynoSettings) -> None:
+def _render_status(name: str, config: SynoSettings, has_creds: bool) -> None:
+    if name == DEFAULT_PROFILE:
+        _default_status(config, has_creds)
+        return
+    console.print(f"Профиль: {name}\nАдрес NAS: {config.base_url}", markup=False)
+    console.print(
+        f"Хранилище: {config.session_backend}\nCA: {config.ca_cert or 'системные'}",
+        markup=False,
+    )
+    console.print(f"Пароль в хранилище: {'да' if has_creds else 'нет'}")
+
+
+def _default_status(settings: SynoSettings, has_creds: bool) -> None:
     cred_path = Path(settings.credentials_file)
     session_path = Path(settings.session_file)
-    has_creds = get_credentials(settings.session_backend, cred_path) is not None
-
     console.print(f"[bold cyan]Адрес NAS:[/bold cyan]            {settings.base_url or 'не задан'}")
     console.print(f"[bold cyan]Бэкенд безопасности:[/bold cyan]  {settings.session_backend}")
     console.print(f"[bold cyan]Папка конфигурации:[/bold cyan]   {USER_CONFIG_DIR}")
@@ -148,19 +158,17 @@ def _default_status(settings: SynoSettings) -> None:
 
 @local_command
 def initialize(
-    host: str = typer.Option(..., "--host", prompt="DNS-имя или IP-адрес NAS"),
-    port: int = typer.Option(DEFAULT_HTTPS_PORT, "--port", prompt="Порт HTTPS", min=1, max=65535),
+    host: str | None = typer.Option(None, "--host", help="DNS-имя или IP-адрес NAS"),
+    port: int | None = typer.Option(None, "--port", min=1, max=65535, help="Порт HTTPS"),
+    json_output: JsonOption = False,
 ) -> None:
-    """Создать настройки подключения HTTPS без пароля.
-
-    Args:
-        host: Имя сервера или IP-адрес.
-        port: Порт DSM для подключения по HTTPS.
-    """
+    """Создать настройки подключения HTTPS без пароля."""
     name = selected_profile()
+    host, port = address(host, port, json_output)
     if name != DEFAULT_PROFILE:
         ProfileStore().create(name, host, port, "file", selected_ca())
-        console.print(f"Профиль {name} создан. Выполните syno_cli --profile {name} auth store.")
-        return
-    create_config_file(USER_CONFIG_FILE, host, port)
-    console.print("Создан config.env. Для сохранения учётных данных выполните syno_cli auth store.")
+        message = f"Профиль {name} создан. Выполните syno_cli --profile {name} auth store."
+    else:
+        create_config_file(USER_CONFIG_FILE, host, port)
+        message = "Создан config.env. Для сохранения учётных данных выполните syno_cli auth store."
+    emit_output({"created": name}, json_output, lambda _: console.print(message))

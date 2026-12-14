@@ -14,6 +14,7 @@ from syno_cli.commands.confirmation import (
     preview,
 )
 from syno_cli.commands.connection import create_client, select_connection
+from syno_cli.commands.output import require_prompt
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.models.file_paths import remote_path, sharing_id
 from syno_cli.models.files import SharingResult
@@ -34,6 +35,7 @@ def _expiry(value: str | None) -> str | None:
 
 
 def _password() -> str:
+    require_prompt("Для скрытого ввода пароля ссылки уберите --non-interactive.")
     value = typer.prompt("Пароль ссылки", hide_input=True, confirmation_prompt=True, err=True)
     if not isinstance(value, str) or not value.strip():
         raise ConfigurationError("Пароль ссылки не может быть пустым.")

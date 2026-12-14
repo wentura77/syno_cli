@@ -14,6 +14,7 @@ from rich.console import Console
 
 from syno_cli.client.auth import AUTH_API
 from syno_cli.client.discovery import INFO_API
+from syno_cli.commands.output import prepare_output, write_json
 from syno_cli.constants import DSM_ERR_API_NOT_EXISTS, DSM_ERR_UNKNOWN, ExitCode
 from syno_cli.exceptions import (
     DSM_ERROR_CODES,
@@ -47,14 +48,7 @@ def emit_output(
         render_func: Пользовательская функция отрисовки Rich-таблицы или панели.
     """
     if json_output:
-        if isinstance(data, BaseModel):
-            payload = data.model_dump_json(indent=2)
-        elif isinstance(data, (dict, list)):
-            payload = json.dumps(data, indent=2, ensure_ascii=False)
-        else:
-            payload = json.dumps({"result": str(data)}, indent=2, ensure_ascii=False)
-        sys.stdout.write(payload + "\n")
-        sys.stdout.flush()
+        write_json(data)
         return
 
     if render_func is not None:
@@ -162,7 +156,7 @@ def cli_command(
     ) -> Callable[..., None]:
         @wraps(func)
         def wrapper(*args: Any, **kwargs: Any) -> None:
-            json_output: bool = bool(kwargs.get("json_output", False))
+            json_output = prepare_output(kwargs)
 
             async def _executor() -> None:
                 if spinner_message and not json_output:
@@ -197,9 +191,10 @@ def local_command(func: Callable[_Params, None]) -> Callable[_Params, None]:
 
     @wraps(func)
     def wrapper(*args: _Params.args, **kwargs: _Params.kwargs) -> None:
+        json_output = prepare_output(kwargs)
         try:
             func(*args, **kwargs)
         except Exception as exc:
-            sys.exit(_handle_cli_exception(exc, json_output=bool(kwargs.get("json_output", False))))
+            sys.exit(_handle_cli_exception(exc, json_output))
 
     return wrapper

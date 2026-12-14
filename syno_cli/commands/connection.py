@@ -8,6 +8,7 @@ from pathlib import Path
 
 import typer
 
+from syno_cli.commands.output import OutputFormat, configure_output, require_prompt
 from syno_cli.config import SynoSettings
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.facade import SynoDSM
@@ -45,6 +46,7 @@ _options = ContextVar("cli_connection", default=_Options())
 
 
 def _prompt_otp() -> str:
+    require_prompt("Для ввода кода DSM уберите --non-interactive или отключите --otp.")
     code = typer.prompt("Код DSM", hide_input=True, err=True)
     if not isinstance(code, str) or not code.strip():
         raise ConfigurationError("Укажите непустой код DSM.")
@@ -85,6 +87,12 @@ def select_connection() -> SelectedConnection:
 
 def configure_connection(
     ctx: typer.Context,
+    output: OutputFormat = typer.Option(
+        OutputFormat.TEXT, "--output", help="Формат результата. JSONL разделяет элементы списка."
+    ),
+    is_non_interactive: bool = typer.Option(
+        False, "--non-interactive", help="Запретить диалоги CLI. Для подтверждения укажите --yes."
+    ),
     profile: str | None = typer.Option(
         None, "--profile", envvar="SYNO_PROFILE", help="Имя NAS или default для config.env."
     ),
@@ -115,7 +123,8 @@ def configure_connection(
         False, "--otp", help="Запросить одноразовый код DSM скрытым вводом."
     ),
 ) -> None:
-    """Сохраняет профиль, параметры TLS и запрос OTP до закрытия контекста команды."""
+    """Сохраняет режим CLI и параметры подключения до закрытия контекста команды."""
+    configure_output(ctx, output, is_non_interactive)
     network = NetworkPolicy(
         retries=retries, connect_timeout=connect_timeout, read_timeout=read_timeout
     )

@@ -5,8 +5,11 @@ from pathlib import Path
 import typer
 
 from syno_cli.commands.common import console, emit_output, local_command
+from syno_cli.commands.confirmation import JsonOption
 from syno_cli.commands.connection import selected_ca, selected_profile
+from syno_cli.commands.output import is_non_interactive
 from syno_cli.constants import DEFAULT_HTTPS_PORT
+from syno_cli.exceptions import ConfigurationError
 from syno_cli.models.profile import DEFAULT_PROFILE, profile_name
 from syno_cli.profiles import ProfileStore
 
@@ -23,10 +26,17 @@ def profile_add(
         "file", "--backend", help="Хранилище пароля и SID, file или keyring"
     ),
     ca_cert: Path | None = typer.Option(None, "--ca-cert", help="Файл сертификатов CA (PEM)"),
+    json_output: JsonOption = False,
 ) -> None:
     """Создать профиль HTTPS без пароля и без переключения текущего NAS."""
     ProfileStore().create(name, host, port, backend, ca_cert or selected_ca())
-    console.print(f"Профиль {name} создан. Выполните syno_cli --profile {name} auth store.")
+    emit_output(
+        {"created": name},
+        json_output,
+        lambda _: console.print(
+            f"Профиль {name} создан. Выполните syno_cli --profile {name} auth store."
+        ),
+    )
 
 
 @profile_app.command("list")
@@ -46,20 +56,27 @@ def profile_list(
 
 @profile_app.command("current")
 @local_command
-def profile_current() -> None:
+def profile_current(json_output: JsonOption = False) -> None:
     """Вывести имя профиля с учётом --profile и SYNO_PROFILE."""
     name = selected_profile()
     if name != DEFAULT_PROFILE:
         ProfileStore().load(name)
-    typer.echo(name)
+    emit_output({"selected": name}, json_output, lambda _: typer.echo(name))
 
 
 @profile_app.command("use")
 @local_command
-def profile_use(name: str = typer.Argument(..., help="Имя профиля или default")) -> None:
+def profile_use(
+    name: str = typer.Argument(..., help="Имя профиля или default"),
+    json_output: JsonOption = False,
+) -> None:
     """Сохранить выбор для последующих команд без --profile и SYNO_PROFILE."""
     ProfileStore().select(name)
-    console.print(f"Выбор сохранён для CLI — {name}.")
+    emit_output(
+        {"selected": name},
+        json_output,
+        lambda _: console.print(f"Выбор сохранён для CLI — {name}."),
+    )
 
 
 @profile_app.command("remove")
@@ -67,10 +84,13 @@ def profile_use(name: str = typer.Argument(..., help="Имя профиля ил
 def profile_remove(
     name: str = typer.Argument(..., help="Имя удаляемого профиля"),
     is_confirmed: bool = typer.Option(False, "--yes", "-y", help="Пропустить подтверждение"),
+    json_output: JsonOption = False,
 ) -> None:
     """Удалить профиль, его пароль и SID. Если он выбран, вернуть настройку default."""
     name = profile_name(name)
+    if not is_confirmed and (json_output or is_non_interactive()):
+        raise ConfigurationError("Для удаления профиля укажите --yes.")
     if not is_confirmed and not typer.confirm(f"Удалить профиль {name}, пароль и сессию?"):
         return
     ProfileStore().remove(name)
-    console.print(f"Профиль {name} удалён.")
+    emit_output({"removed": name}, json_output, lambda _: console.print(f"Профиль {name} удалён."))

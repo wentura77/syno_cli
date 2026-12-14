@@ -296,9 +296,13 @@ async def test_invalid_profiles_do_not_open_clients(fleet: Fleet, names: list[st
         ("missing", "unknown", 3),
     ],
 )
-def test_cli_report(fleet: Fleet, name: str, level: str, code: int) -> None:
+@pytest.mark.parametrize("output", ["legacy", "jsonl"])
+def test_cli_report(fleet: Fleet, name: str, level: str, code: int, output: str) -> None:
     """JSON на stdout пригоден для мониторинга даже при ненулевом коде."""
-    result = runner.invoke(app, ["--profile", name, "health", "--json"])
+    args = ["health", "--json"] if output == "legacy" else ["--output", output, "health"]
+    result = runner.invoke(app, ["--profile", name, *args])
+    if output == "jsonl":
+        assert len(result.stdout.splitlines()) == 1
     assert result.exit_code == code and not result.stderr, result.output
     report = HealthReport.model_validate_json(result.stdout)
     assert report.status.value == level and report.profiles[0].profile == name

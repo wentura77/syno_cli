@@ -7,6 +7,7 @@ import typer
 
 from syno_cli.commands.common import CommandResult
 from syno_cli.commands.connection import SelectedConnection
+from syno_cli.commands.output import is_non_interactive
 from syno_cli.exceptions import ConfigurationError
 
 ConfirmOption = Annotated[
@@ -26,7 +27,7 @@ def confirm_action(
     message: str, is_confirmed: bool, is_json: bool, question: str = "Подтвердить операцию?"
 ) -> None:
     """Показывает цель. Без согласия вызывает typer.Abort или ConfigurationError для скриптов."""
-    if not is_confirmed and (is_json or not _can_prompt()):
+    if not is_confirmed and (is_json or is_non_interactive() or not _can_prompt()):
         raise ConfigurationError(
             "Для выполнения укажите --yes. Для предварительного просмотра используйте --dry-run."
         )
