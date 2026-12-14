@@ -10,9 +10,12 @@ from syno_cli.commands.completion import complete_container_names
 from syno_cli.commands.confirmation import ConfirmOption, DryRunOption
 from syno_cli.commands.connection import create_client
 from syno_cli.commands.deletion import run_deletion
+from syno_cli.compose import prepare_project, validate_compose
 from syno_cli.constants import DEFAULT_DOCKER_LOG_TAIL
-from syno_cli.exceptions import ComposeFileNotFoundError
+from syno_cli.deployment import parse_image, prepare_container
+from syno_cli.deployment_files import read_compose, read_environment
 from syno_cli.models.deletion import Deletion
+from syno_cli.views.deployment import Plan, deployment_result, render_preview
 from syno_cli.views.tables import (
     render_docker_containers,
     render_docker_images,
@@ -115,72 +118,55 @@ async def docker_images(
         return images, render_docker_images
 
 
+def _preview(plan: Plan) -> CommandResult:
+    return {"dry_run": True, **plan.model_dump(mode="json")}, lambda _: render_preview(
+        plan, console
+    )
+
+
 @docker_app.command("pull")
-@cli_command(spinner_message="Отправка запроса на загрузку образа...")
+@cli_command()
 async def docker_pull(
-    image: str = typer.Argument(..., help="Имя образа с тегом, например nginx:latest"),
+    image: str = typer.Argument(..., help="Образ с необязательным тегом и адресом реестра"),
+    is_dry_run: DryRunOption = False,
     json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
 ) -> CommandResult:
-    """Загрузить (pull) указанный Docker-образ из реестра на Synology NAS.
-
-    Args:
-        image: Имя образа с тегом.
-        json_output: Флаг вывода в формате JSON.
-
-    Returns:
-        CommandResult: Ответ DSM и колбэк подтверждения.
-    """
-    _ = json_output
-    repo, tag = (image.split(":", 1) + ["latest"])[:2] if ":" in image else (image, "latest")
+    """Проверить имя образа и запросить загрузку в DSM. Для проверки используйте --dry-run."""
+    reference = parse_image(image)
+    if is_dry_run:
+        return _preview(reference)
     async with create_client() as nas:
-        result = await nas.docker.pull_image(repo, tag)
-        return (
-            result,
-            lambda _: console.print(
-                f"[bold green]✓ Запущена загрузка образа {repo}:{tag}[/bold green]"
-            ),
-        )
+        result = await nas.docker.pull_image(reference.repository, reference.tag)
+    return result, lambda _: console.print(
+        f"Запрошена загрузка образа {reference.repository}:{reference.tag}", markup=False
+    )
 
 
 @docker_app.command("run")
-@cli_command(spinner_message="Создание и запуск контейнера...")
+@cli_command()
 async def docker_run(
     name: str = typer.Option(..., "--name", "-n", help="Имя создаваемого контейнера"),
     image: str = typer.Option(..., "--image", "-i", help="Образ (например, redis:alpine)"),
-    port: Optional[list[str]] = typer.Option(None, "--port", "-p", help="Проброс портов HOST:CONT"),
+    port: Optional[list[str]] = typer.Option(
+        None, "--port", "-p", help="HOST:CONTAINER[/tcp|/udp]"
+    ),
     volume: Optional[list[str]] = typer.Option(None, "--volume", "-v", help="Тома /host:/cont"),
-    env: Optional[list[str]] = typer.Option(None, "--env", "-e", help="Переменные KEY=VAL"),
+    env: Optional[list[str]] = typer.Option(
+        None, "--env", "-e", help="KEY=VALUE, приоритет над файлом"
+    ),
+    env_file: Path | None = typer.Option(None, "--env-file", help="Локальный файл .env"),
+    is_dry_run: DryRunOption = False,
     json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
 ) -> CommandResult:
-    """Создать и запустить новый Docker-контейнер на Synology NAS.
-
-    Args:
-        name: Имя контейнера.
-        image: Образ Docker.
-        port: Проброс портов.
-        volume: Монтируемые тома.
-        env: Переменные окружения.
-        json_output: Флаг вывода в формате JSON.
-
-    Returns:
-        CommandResult: Ответ DSM и колбэк подтверждения.
-    """
-    _ = json_output
+    """Создать и запустить контейнер или показать локальный план без значений переменных."""
+    plan = prepare_container(
+        name, image, port or (), volume or (), env or (), env_content=read_environment(env_file)
+    )
+    if is_dry_run:
+        return _preview(plan)
     async with create_client() as nas:
-        result = await nas.docker.create_container(
-            name=name,
-            image=image,
-            ports=port,
-            volumes=volume,
-            env_vars=env,
-            auto_start=True,
-        )
-        return (
-            result,
-            lambda _: console.print(
-                f"[bold green]✓ Контейнер '{name}' ({image}) создан и запущен[/bold green]"
-            ),
-        )
+        result = await nas.docker.deploy_container(plan)
+    return deployment_result(result), lambda _: console.print(f"Запрошен запуск контейнера {name}")
 
 
 @docker_app.command("start")
@@ -326,55 +312,37 @@ async def compose_list(
         return projects, render_docker_projects
 
 
+@compose_app.command("validate")
+@cli_command()
+async def compose_validate(
+    file_path: Path = typer.Argument(..., help="Локальный путь к docker-compose.yml"),
+    env_file: Path | None = typer.Option(None, "--env-file", "-e", help="Файл окружения"),
+    json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
+) -> CommandResult:
+    """Проверить структуру YAML и .env локально и показать список сервисов."""
+    summary = validate_compose(read_compose(file_path), read_environment(env_file))
+    return summary, lambda _: console.print(
+        f"Структура проверена. Сервисы: {', '.join(summary.services)}", markup=False
+    )
+
+
 @compose_app.command("up")
-@cli_command(spinner_message="Сборка и развертывание проекта Docker Compose...")
+@cli_command()
 async def compose_up(
     name: str = typer.Argument(..., help="Имя проекта Compose"),
     file_path: Path = typer.Argument(..., help="Локальный путь к docker-compose.yml"),
-    env_file: Optional[Path] = typer.Option(None, "--env-file", "-e", help="Путь к файлу .env"),
-    share_path: Optional[str] = typer.Option(None, "--path", "-p", help="Целевой путь на томе NAS"),
+    env_file: Path | None = typer.Option(None, "--env-file", "-e", help="Путь к файлу .env"),
+    share_path: str | None = typer.Option(None, "--path", "-p", help="Целевой путь на томе NAS"),
+    is_dry_run: DryRunOption = False,
     json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
 ) -> CommandResult:
-    """Развернуть или обновить проект Docker Compose (up).
-
-    Args:
-        name: Имя проекта.
-        file_path: Путь к файлу `docker-compose.yml`.
-        env_file: Путь к файлу `.env`.
-        share_path: Путь на томе NAS.
-        json_output: Флаг вывода в формате JSON.
-
-    Returns:
-        CommandResult: Ответ DSM и колбэк подтверждения.
-
-    Raises:
-        FileNotFoundError: Если файл `docker-compose.yml` не существует.
-    """
-    _ = json_output
-    resolved_compose = file_path.expanduser()
-    if not resolved_compose.is_file():
-        raise ComposeFileNotFoundError("Файл compose не найден.")
-
-    compose_text = resolved_compose.read_text(encoding="utf-8")
-    env_text = (
-        env_file.expanduser().read_text(encoding="utf-8")
-        if env_file and env_file.is_file()
-        else None
-    )
-
+    """Проверить и развернуть проект Compose. С --dry-run только показать план."""
+    plan = prepare_project(name, read_compose(file_path), read_environment(env_file), share_path)
+    if is_dry_run:
+        return _preview(plan)
     async with create_client() as nas:
-        result = await nas.docker.build_or_start_project(
-            name=name,
-            compose_content=compose_text,
-            env_content=env_text,
-            share_path=share_path,
-        )
-        return (
-            result,
-            lambda _: console.print(
-                f"[bold green]✓ Проект Compose '{name}' успешно запущен[/bold green]"
-            ),
-        )
+        result = await nas.docker.deploy_project(plan)
+    return deployment_result(result), lambda _: console.print(f"Запрошен запуск проекта {name}")
 
 
 @compose_app.command("down")

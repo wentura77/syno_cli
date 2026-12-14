@@ -3,8 +3,11 @@
 from typing import Optional
 
 from syno_cli.client.base import BaseSynoClient
+from syno_cli.compose import prepare_project
 from syno_cli.constants import DEFAULT_DOCKER_LOG_TAIL
+from syno_cli.deployment import image_reference, prepare_container
 from syno_cli.models.base import ApiData
+from syno_cli.models.deployment import ComposePlan, ContainerPlan
 from syno_cli.models.docker import (
     ComposeProject,
     Container,
@@ -14,67 +17,6 @@ from syno_cli.models.docker import (
     DockerLog,
     DockerLogs,
 )
-
-
-def _parse_port_bindings(ports: list[str]) -> list[ApiData]:
-    """Преобразует список строк `HOST:CONTAINER` в формат привязки портов DSM Docker.
-
-    Args:
-        ports: Список строк вида `["8080:80"]`.
-
-    Returns:
-        list[ApiData]: Список словарей конфигурации портов.
-    """
-    bindings: list[ApiData] = []
-    for item in ports:
-        parts = item.split(":")
-        if len(parts) == 2:
-            bindings.append(
-                {
-                    "host_port": int(parts[0]),
-                    "container_port": int(parts[1]),
-                    "protocol": "tcp",
-                }
-            )
-    return bindings
-
-
-def _parse_volume_bindings(volumes: list[str]) -> list[ApiData]:
-    """Преобразует список строк `/host:/container` в формат монтирования томов DSM.
-
-    Args:
-        volumes: Список строк монтирования.
-
-    Returns:
-        list[ApiData]: Список словарей конфигурации томов.
-    """
-    binds: list[ApiData] = []
-    for item in volumes:
-        parts = item.split(":")
-        if len(parts) == 2:
-            binds.append(
-                {
-                    "host_volume_file": parts[0],
-                    "mount_point": parts[1],
-                    "type": "bind",
-                }
-            )
-    return binds
-
-
-def _parse_env_variables(env_vars: list[str]) -> list[ApiData]:
-    """Преобразует список строк `KEY=VALUE` в список словарей переменных окружения.
-
-    Args:
-        env_vars: Список строк переменных окружения.
-
-    Returns:
-        list[ApiData]: Список словарей `{"key": ..., "value": ...}`.
-    """
-    return [
-        {"key": item.split("=", 1)[0], "value": item.split("=", 1)[1] if "=" in item else ""}
-        for item in env_vars
-    ]
 
 
 def _format_log_entry(item: str | DockerLog) -> str:
@@ -212,7 +154,12 @@ class SynoDockerClient:
 
         Returns:
             ApiData: Информация о запущенной задаче загрузки образа.
+
+        Raises:
+            ConfigurationError: Некорректные параметры запуска.
+            DsmApiError: DSM отклонила запрос.
         """
+        image_reference(repository, tag)
         return await self.base.request(
             "SYNO.Docker.Image",
             "pull_start",
@@ -336,20 +283,33 @@ class SynoDockerClient:
 
         Returns:
             ApiData: Ответ DSM API с деталями созданного контейнера.
+
+        Raises:
+            ConfigurationError: Некорректные параметры запуска.
+            DsmApiError: DSM отклонила запрос.
         """
+        plan = prepare_container(
+            name, image, ports or (), volumes or (), env_vars or (), auto_start=auto_start
+        )
+        return await self.deploy_container(plan)
+
+    async def deploy_container(self, plan: ContainerPlan) -> ApiData:
+        """Отправляет план prepare_container в DSM. Возвращает ответ или вызывает DsmApiError."""
         container_config: ApiData = {
-            "name": name,
-            "image": image,
-            "is_auto_start": auto_start,
+            "name": plan.name,
+            "image": plan.image,
+            "is_auto_start": plan.is_auto_start,
         }
-
-        if ports:
-            container_config["port_bindings"] = [*_parse_port_bindings(ports)]
-        if volumes:
-            container_config["volume_bindings"] = [*_parse_volume_bindings(volumes)]
-        if env_vars:
-            container_config["env_variables"] = [*_parse_env_variables(env_vars)]
-
+        if plan.port_bindings:
+            container_config["port_bindings"] = [port.model_dump() for port in plan.port_bindings]
+        if plan.volume_bindings:
+            container_config["volume_bindings"] = [
+                mount.model_dump() for mount in plan.volume_bindings
+            ]
+        if plan.env_variables:
+            container_config["env_variables"] = [
+                {"key": entry.key, "value": entry.value} for entry in plan.env_variables
+            ]
         return await self.base.request(
             "SYNO.Docker.Container",
             "create",
@@ -393,12 +353,21 @@ class SynoDockerClient:
 
         Returns:
             ApiData: Ответ сервера.
+
+        Raises:
+            ConfigurationError: Некорректные параметры запуска.
+            DsmApiError: DSM отклонила запрос.
         """
-        params: ApiData = {"name": name, "content": compose_content}
-        if env_content:
-            params["env_content"] = env_content
-        if share_path:
-            params["share_path"] = share_path
+        plan = prepare_project(name, compose_content, env_content, share_path)
+        return await self.deploy_project(plan)
+
+    async def deploy_project(self, plan: ComposePlan) -> ApiData:
+        """Отправляет план prepare_project в DSM. Возвращает ответ или вызывает DsmApiError."""
+        params: ApiData = {"name": plan.name, "content": plan.content}
+        if plan.env_content is not None:
+            params["env_content"] = plan.env_content
+        if plan.share_path:
+            params["share_path"] = plan.share_path
 
         return await self.base.request(
             "SYNO.Docker.Project",

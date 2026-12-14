@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from pydantic import BaseModel
 from typer.testing import CliRunner
 
+from syno_cli import prepare_container
 from syno_cli.commands.main import app
 from syno_cli.constants import ExitCode
 
@@ -158,7 +159,7 @@ def test_cli_docker_run_and_lifecycle() -> None:
     """Проверяет запуск, остановку, рестарт, удаление контейнеров и парсинг флагов run."""
     with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         inst = mock_dsm.return_value.__aenter__.return_value
-        inst.docker.create_container = AsyncMock(return_value={"id": "new_id"})
+        inst.docker.deploy_container = AsyncMock(return_value={"id": "new_id"})
         inst.docker.start_container = AsyncMock(return_value={"success": True})
         inst.docker.stop_container = AsyncMock(return_value={"success": True})
         inst.docker.restart_container = AsyncMock(return_value={"success": True})
@@ -183,13 +184,14 @@ def test_cli_docker_run_and_lifecycle() -> None:
             ],
         )
         assert res_run.exit_code == ExitCode.SUCCESS
-        inst.docker.create_container.assert_awaited_with(
-            name="web",
-            image="nginx:alpine",
-            ports=["8080:80"],
-            volumes=["/vol/html:/usr/share/nginx/html"],
-            env_vars=["ENV=prod"],
-            auto_start=True,
+        inst.docker.deploy_container.assert_awaited_once_with(
+            prepare_container(
+                "web",
+                "nginx:alpine",
+                ["8080:80"],
+                ["/vol/html:/usr/share/nginx/html"],
+                ["ENV=prod"],
+            )
         )
 
         # start / stop / restart / rm

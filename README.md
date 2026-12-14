@@ -25,11 +25,11 @@
 
 - **Container Manager (Docker & Docker Compose):**
   - Управление контейнерами: просмотр статусов (`ps`), запуск (`start`), остановка (`stop`), перезапуск (`restart`) и удаление (`rm`, в т.ч. принудительное `--force`).
-  - Развертывание одиночных контейнеров с пробросом портов, томов и переменных окружения (`run`).
+  - Развёртывание контейнеров с портами TCP и UDP, привязками каталогов и переменными из `--env-file`. Для `pull`, `run` и `compose up` доступен локальный предпросмотр `--dry-run`.
   - Мониторинг утилизации ресурсов в реальном времени: CPU, RAM, дисковый ввод-вывод (I/O) и сеть (RX/TX) (`stats`).
   - Потоковое чтение логов контейнеров в естественном хронологическом порядке (`logs`).
   - Управление образами: листинг локальных образов и скачивание из реестров (`images`, `pull`).
-  - **Docker Compose:** управление мультиконтейнерными стеками (`compose list`, `compose up`, `compose down`, `compose restart`, `compose logs`).
+  - **Docker Compose:** управление мультиконтейнерными стеками (`compose validate`, `compose list`, `compose up`, `compose down`, `compose restart`, `compose logs`).
 
 - **Virtual Machine Manager (VMM):**
   - Просмотр виртуальных машин и зарегистрированных образов ISO/дисков (`vm list`, `vm images`).
@@ -73,6 +73,9 @@ syno_cli/
 │   ├── health.py                   # Правила оценки состояния системы и хранилища
 │   ├── monitoring.py               # Параллельный опрос профилей NAS
 │   ├── deletion.py                 # Выполнение удаления и проверка результата DSM
+│   ├── deployment.py               # Подготовка контейнеров, образов и окружения
+│   ├── deployment_files.py         # Чтение локальных YAML и .env
+│   ├── compose.py                  # Проверка структуры Compose и подготовка проекта
 │   ├── profile_access.py           # Управление паролем и сессией профиля
 │   ├── private_files.py            # Закрытые файлы и атомарная замена
 │   ├── constants.py                # Протокольные константы DSM, таймауты, размеры буферов, ExitCode
@@ -84,6 +87,7 @@ syno_cli/
 │   │   ├── base.py                 # Проверка записей и преобразование в словари SDK
 │   │   ├── core.py                 # Статус NAS, загрузка ресурсов и накопители
 │   │   ├── deletion.py             # Цели удаления и защита корневых каталогов
+│   │   ├── deployment.py           # Планы запуска Docker и Compose
 │   │   ├── docker.py               # Контейнеры, образы и проекты Compose
 │   │   ├── downloads.py            # Задачи, скорости и результаты пакетных операций
 │   │   ├── file_paths.py           # Проверка путей и имён File Station
@@ -132,6 +136,7 @@ syno_cli/
 │       ├── __init__.py
 │       ├── formatters.py           # Форматирование байтов, скоростей, аптайма и статусов
 │       ├── health.py               # Таблица проверок по профилям
+│       ├── deployment.py           # Предпросмотр запуска Docker и Compose
 │       └── tables.py               # Генераторы консольных таблиц и панелей Rich
 └── tests/
     ├── __init__.py
@@ -363,11 +368,34 @@ syno_cli docker rm my-redis --force
 
 ```
 
+#### Проверка параметров Docker до запуска
+
+```bash
+syno_cli docker pull registry.example.org:5000/team/app:1.2 --dry-run --json
+syno_cli docker run -n dns -i registry.example.org:5000/team/dns:2 \
+  -p 1053:53/tcp -p 1053:53/udp -v /volume1/docker/dns:/data \
+  --env-file ./.env -e TZ=Europe/Berlin --dry-run
+```
+
+С `--dry-run` команда работает локально без подключения к NAS. Уберите этот флаг, чтобы отправить запрос. Порт реестра входит в адрес репозитория. При отсутствии тега `pull` использует `latest`. Для `run` можно зафиксировать образ по `@sha256` с 64 шестнадцатеричными цифрами после двоеточия.
+
+- Для `-p` укажите порты NAS и контейнера от 1 до 65535. По умолчанию используется TCP. Один номер порта можно опубликовать для разных протоколов.
+- Для `-v` укажите два абсолютных пути через двоеточие. Первый путь относится к NAS. Повтор точки монтирования или порта NAS с тем же протоколом останавливает запуск.
+- Для `--env-file` используйте UTF-8 и пары `KEY=VALUE` с уникальными именами. В `docker run` значения из `-e` имеют приоритет. Значения из окружения компьютера не подставляются. Пустое значение задайте как `KEY=`.
+- Секреты храните в закрытом файле с правами `0600`. Аргументы `-e` могут сохраняться в истории оболочки. Предпросмотр выводит только имена переменных.
+
 #### Проекты Docker Compose
 
 ```bash
 # Список активных проектов Compose
 syno_cli docker compose list
+
+# Локальная проверка YAML и файла окружения
+syno_cli docker compose validate ./docker-compose.yml --env-file ./.env --json
+
+# Проверка с именем проекта и путём NAS
+syno_cli docker compose up my-stack ./docker-compose.yml --env-file ./.env \
+  --path /volume1/docker/my-stack --dry-run
 
 # Развертывание/обновление проекта из файла docker-compose.yml
 syno_cli docker compose up my-stack ./docker-compose.yml --env-file ./.env
@@ -382,6 +410,12 @@ syno_cli docker compose restart my-stack
 syno_cli docker compose logs my-stack --lines 100
 
 ```
+
+Команды `compose validate` и `compose up` проверяют один документ YAML с непустым разделом `services`, имена и структуру сервисов, форму полей `image`, `ports`, `volumes` и повторные ключи. Имена проектов начинаются с латинской строчной буквы или цифры и допускают также `-` и `_`. Для `--path` нужен абсолютный путь на NAS.
+
+Локальная проверка не выполняет интерполяцию, не загружает внешние файлы проекта и не проверяет доступность образов, портов и пакетов NAS. Совместимость с версией Compose проверяет Container Manager. Исходные тексты YAML и явно указанного файла окружения передаются в DSM при развёртывании. Ограничение для каждого файла составляет 1 МиБ. Если указанный `--env-file` недоступен, команда останавливается.
+
+Для `run` и `compose up` обычный ответ `--json` содержит только возвращённые DSM идентификаторы, имя и статус. Предпросмотр с `--json` содержит `dry_run: true` и параметры запуска без исходного YAML и значений переменных.
 
 ### 3. Virtual Machine Manager (VMM)
 
@@ -590,6 +624,31 @@ report = asyncio.run(check_health(["home", "office"], thresholds=thresholds))
 for nas in report.profiles:
     print(nas.profile, nas.status.value)
 ```
+
+### Docker и Compose в SDK
+
+`prepare_container()` и `prepare_project()` возвращают неизменяемые планы. При некорректных параметрах возникает `ConfigurationError`. Для локальной проверки текста YAML без имени проекта используйте `validate_compose()`.
+
+```python
+import asyncio
+
+from syno_cli import SynoDSM, prepare_container, prepare_project
+
+
+async def main() -> None:
+    container = prepare_container("cache", "redis:alpine", ports=["6379:6379"])
+    project = prepare_project("site", "services: {web: {image: nginx:alpine}}")
+    print(project.model_dump_json())
+    async with SynoDSM(profile="home") as nas:
+        await nas.docker.deploy_container(container)
+        await nas.docker.deploy_project(project)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Планы хранят значения окружения в памяти для отправки в DSM. Методы `model_dump()` и `model_dump_json()` исключают эти значения и текст YAML. Ответы методов SDK могут содержать исходные данные DSM. Не записывайте их целиком в журналы.
 
 ### File Station в SDK
 

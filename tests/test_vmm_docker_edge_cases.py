@@ -9,13 +9,9 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
+from syno_cli import ConfigurationError, prepare_container
 from syno_cli.client.base import BaseSynoClient
-from syno_cli.client.docker import (
-    SynoDockerClient,
-    _parse_env_variables,
-    _parse_port_bindings,
-    _parse_volume_bindings,
-)
+from syno_cli.client.docker import SynoDockerClient
 from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.commands.main import app
 from syno_cli.constants import BYTES_IN_KB
@@ -29,60 +25,28 @@ runner = CliRunner()
 # ---------------------------------------------------------------------------
 
 
-def test_docker_parse_port_bindings() -> None:
-    """Проверяет парсинг валидных и игнорирование некорректных портов."""
-    raw_ports = [
-        "8080:80",
-        "invalid_port",
-        "443:443",
-        "too:many:parts:80",
-        "",
-    ]
-    bindings = _parse_port_bindings(raw_ports)
-    assert len(bindings) == 2
-    assert bindings[0] == {"host_port": 8080, "container_port": 80, "protocol": "tcp"}
-    assert bindings[1] == {"host_port": 443, "container_port": 443, "protocol": "tcp"}
+@pytest.mark.parametrize("item", ["invalid_port", "too:many:parts:80", ""])
+def test_docker_parse_port_bindings(item: str) -> None:
+    """Неверный порт прерывает подготовку всего запроса."""
+    with pytest.raises(ConfigurationError):
+        prepare_container("web", "nginx", ["8080:80", item, "443:443"])
 
 
-def test_docker_parse_volume_bindings() -> None:
-    """Проверяет маппинг томов и отсеивание некорректных строк."""
-    raw_volumes = [
-        "/volume1/docker/app:/data",
-        "/invalid/no/target",
-        "/etc/localtime:/etc/localtime",
-        "too:many:colons:/path",
-    ]
-    binds = _parse_volume_bindings(raw_volumes)
-    assert len(binds) == 2
-    assert binds[0] == {
-        "host_volume_file": "/volume1/docker/app",
-        "mount_point": "/data",
-        "type": "bind",
-    }
-    assert binds[1] == {
-        "host_volume_file": "/etc/localtime",
-        "mount_point": "/etc/localtime",
-        "type": "bind",
-    }
+@pytest.mark.parametrize("item", ["/invalid/no/target", "too:many:colons:/path"])
+def test_docker_parse_volume_bindings(item: str) -> None:
+    """Некорректное монтирование не пропускается даже при корректных соседних записях."""
+    with pytest.raises(ConfigurationError):
+        prepare_container("web", "nginx", volumes=["/volume1/docker/app:/data", item])
 
 
 def test_docker_parse_env_variables() -> None:
-    """Проверяет парсинг переменных окружения со сложными значениями и без знака равенства."""
-    raw_envs = [
-        "TZ=Europe/Berlin",
-        "EMPTY_VAL=",
-        "NO_EQUALS_KEY",
-        "CONN_STR=postgresql://user:pass@localhost:5432/db?ssl=true",
-    ]
-    parsed = _parse_env_variables(raw_envs)
-    assert len(parsed) == 4
-    assert parsed[0] == {"key": "TZ", "value": "Europe/Berlin"}
-    assert parsed[1] == {"key": "EMPTY_VAL", "value": ""}
-    assert parsed[2] == {"key": "NO_EQUALS_KEY", "value": ""}
-    assert parsed[3] == {
-        "key": "CONN_STR",
-        "value": "postgresql://user:pass@localhost:5432/db?ssl=true",
-    }
+    """Пустое значение и знак равенства в значении допустимы, пропуск разделителя — нет."""
+    plan = prepare_container(
+        "web", "nginx", env_vars=["TZ=Europe/Berlin", "EMPTY_VAL=", "PARAM=a=b"]
+    )
+    assert [entry.value for entry in plan.env_variables] == ["Europe/Berlin", "", "a=b"]
+    with pytest.raises(ConfigurationError):
+        prepare_container("web", "nginx", env_vars=["NO_EQUALS_KEY"])
 
 
 # ---------------------------------------------------------------------------

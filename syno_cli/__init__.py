@@ -7,9 +7,11 @@ from syno_cli.client.download_station import SynoDownloadStationClient
 from syno_cli.client.file_station import SynoFileStationClient
 from syno_cli.client.logs import SynoLogsClient
 from syno_cli.client.vmm import SynoVmmClient
+from syno_cli.compose import prepare_project, validate_compose
 from syno_cli.config import SynoSettings
 from syno_cli.config import __getattr__ as __getattr__
 from syno_cli.constants import ExitCode
+from syno_cli.deployment import prepare_container
 from syno_cli.diagnostics import ConnectionReport, diagnose_connection
 from syno_cli.exceptions import (
     ConfigurationError,
@@ -24,6 +26,7 @@ from syno_cli.exceptions import (
 from syno_cli.facade import SynoDSM
 from syno_cli.file_tree import download_directory, search_files, upload_directory
 from syno_cli.file_verification import verify_upload
+from syno_cli.models.deployment import ComposePlan, ComposeSummary, ContainerPlan
 from syno_cli.models.health import (
     HealthCheck,
     HealthLevel,
@@ -63,6 +66,12 @@ __all__ = [
     "search_files",
     "verify_upload",
     "SynoDockerClient",
+    "prepare_container",
+    "prepare_project",
+    "validate_compose",
+    "ComposeSummary",
+    "ContainerPlan",
+    "ComposePlan",
     "SynoLogsClient",
     "SynoDownloadStationClient",
     "SynoVmmClient",

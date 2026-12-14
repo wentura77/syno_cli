@@ -167,7 +167,7 @@ async def test_docker_and_vmm_operations(tmp_path: Path) -> None:
         assert len(projects) == 1
         assert projects[0]["name"] == "stack1"
 
-        build_res = await docker.build_or_start_project("stack1", "services: {}")
+        build_res = await docker.build_or_start_project("stack1", "services: {web: {image: nginx}}")
         assert isinstance(build_res, dict)
 
         comp_logs = await docker.get_project_logs("stack1", tail=10)
