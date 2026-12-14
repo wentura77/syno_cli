@@ -3,15 +3,20 @@
 from typing import Optional
 
 import typer
+from pydantic import ValidationError
 
 from syno_cli.commands.common import CommandResult, cli_command, console
+from syno_cli.commands.confirmation import DryRunOption, JsonOption
 from syno_cli.commands.connection import create_client
 from syno_cli.constants import (
     DEFAULT_VMM_CPU_WEIGHT,
     DEFAULT_VMM_DISK_GB,
     DEFAULT_VMM_RAM_MB,
 )
+from syno_cli.exceptions import ConfigurationError
+from syno_cli.models.vmm import GuestSpec
 from syno_cli.views.tables import render_vmm_guests, render_vmm_images
+from syno_cli.views.vmm import render_guest, render_resources
 
 vm_app = typer.Typer(help="Управление виртуальными машинами, ISO-образами и снимками VMM.")
 
@@ -93,15 +98,40 @@ async def vm_image_import(
         )
 
 
+@vm_app.command("resources")
+@cli_command(spinner_message="Запрос ресурсов кластера VMM...")
+async def vm_resources(json_output: JsonOption = False) -> CommandResult:
+    """Показать хосты, хранилища и сети VMM с идентификаторами для vm create."""
+    async with create_client() as nas:
+        resources = await nas.vmm.resources()
+    return resources, lambda _: render_resources(resources, console)
+
+
+def _invalid_guest(error: ValidationError) -> ConfigurationError:
+    field = error.errors(include_input=False, include_context=False)[0]["loc"][0]
+    options = {
+        "vcpu_num": "cpu",
+        "vram_size_mb": "memory",
+        "disk_size_gb": "disk",
+        "iso_image_name": "iso",
+        "storage_name": "storage",
+    }
+    option = options.get(str(field), str(field).replace("_", "-"))
+    return ConfigurationError(f"Недопустимое значение --{option}. Проверьте vm create --help.")
+
+
 @vm_app.command("create")
-@cli_command(spinner_message="Создание виртуальной машины в VMM...")
+@cli_command()
 async def vm_create(
     name: str = typer.Option(..., "--name", "-n", help="Имя виртуальной машины"),
-    cpu: int = typer.Option(1, "--cpu", "-c", help="Количество vCPU ядер"),
-    memory: int = typer.Option(DEFAULT_VMM_RAM_MB, "--memory", "-m", help="Объем памяти RAM (МБ)"),
-    storage: Optional[str] = typer.Option(None, "--storage", "-s", help="Хранилище VMM (Repo)"),
+    host: str | None = typer.Option(None, "--host", help="Имя или ID хоста VMM"),
+    cpu: int = typer.Option(1, "--cpu", "-c", help="Количество vCPU, не менее одного"),
+    memory: int = typer.Option(
+        DEFAULT_VMM_RAM_MB, "--memory", "-m", help="Объём RAM в МиБ, больше нуля"
+    ),
+    storage: Optional[str] = typer.Option(None, "--storage", "-s", help="Имя или ID хранилища VMM"),
     disk: int = typer.Option(
-        DEFAULT_VMM_DISK_GB, "--disk", "-d", help="Размер системного диска (ГБ)"
+        DEFAULT_VMM_DISK_GB, "--disk", "-d", help="Размер диска в ГиБ, больше нуля"
     ),
     iso: Optional[str] = typer.Option(None, "--iso", help="Путь или имя ISO-образа"),
     start: bool = typer.Option(False, "--start", help="Запустить ВМ сразу после создания"),
@@ -127,37 +157,17 @@ async def vm_create(
     cpu_pin: int = typer.Option(
         0, "--cpu-pin", help="Привязка к физическим ядрам CPU (0 — выключено)"
     ),
-    json_output: bool = typer.Option(False, "--json", "-j", help="Вывод в формате JSON"),
+    is_dry_run: DryRunOption = False,
+    is_check: bool = typer.Option(False, "--check", help="Сверить ресурсы с NAS без создания ВМ"),
+    json_output: JsonOption = False,
 ) -> CommandResult:
-    """Создает виртуальную машину в Virtual Machine Manager с расширенной конфигурацией.
-
-    Args:
-        name: Название виртуальной машины.
-        cpu: Выделенное количество ядер процессора (vCPU).
-        memory: Выделяемая оперативная память в мегабайтах.
-        storage: Название пула хранения VMM.
-        disk: Емкость основного виртуального диска в ГБ.
-        iso: Расположение ISO-образа для первичной загрузки.
-        start: Флаг немедленного запуска после создания.
-        autorun: Флаг автозапуска при рестарте хранилища NAS.
-        sync_time: Флаг постоянной синхронизации времени с DSM.
-        windows: Оптимизировать параметры окружения под ОС Windows.
-        desc: Текстовое описание и назначение инстанса.
-        network: Название виртуальной сети VMM.
-        mac: Аппаратный MAC-адрес для гостевого сетевого интерфейса.
-        cpu_passthrough: Включение прямого проброса модели хостового CPU.
-        hyperv: Активация enlightenments для гостевых ОС.
-        cpu_weight: Приоритет в очереди планировщика процессорного времени.
-        cpu_pin: Привязка потоков гостя к ядрам хоста.
-        json_output: Вывести ли результат в виде неформатированного JSON.
-
-    Returns:
-        CommandResult: Кортеж из словаря ответа DSM и колбэка форматированного вывода.
-    """
-    _ = json_output
-    async with create_client() as nas:
-        result = await nas.vmm.create_guest(
+    """Создать ВМ, проверить параметры локально (--dry-run) или размещение на NAS (--check)."""
+    if is_dry_run and is_check:
+        raise ConfigurationError("Выберите один режим проверки — --dry-run или --check.")
+    try:
+        spec = GuestSpec(
             name=name,
+            host=host,
             vcpu_num=cpu,
             vram_size_mb=memory,
             storage_name=storage,
@@ -175,12 +185,16 @@ async def vm_create(
             cpu_weight=cpu_weight,
             cpu_pin=cpu_pin,
         )
-        return (
-            result,
-            lambda _: console.print(
-                f"[bold green]✓ Виртуальная машина '{name}' успешно создана[/bold green]"
-            ),
-        )
+    except ValidationError as error:
+        raise _invalid_guest(error) from None
+    if is_dry_run:
+        return {"dry_run": True, "spec": spec.model_dump()}, lambda _: render_guest(spec, console)
+    async with create_client() as nas:
+        if is_check:
+            plan = await nas.vmm.plan_guest(spec)
+            return plan, lambda _: render_guest(spec, console, plan)
+        result = await nas.vmm.provision_guest(spec)
+    return result, lambda _: console.print(f"Запрошено создание ВМ {name}", markup=False)
 
 
 @vm_app.command("start")

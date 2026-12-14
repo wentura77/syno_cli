@@ -37,7 +37,8 @@
   - Управление питанием гостевых ОС: запуск, мягкое ACPI-выключение, принудительное отключение и рестарт (`vm start`, `vm stop`, `vm restart`).
   - Создание снимков состояния ВМ (`vm snapshot`).
   - **Расширенное создание виртуальных машин (`vm create`):**
-    - Автоматическое обнаружение хостов-гипервизоров, хранилищ (Repo) и виртуальных сетей кластера VMM.
+    - Просмотр хостов, хранилищ и сетей через `vm resources`. Выбор хоста через `--host`.
+    - Локальный предпросмотр параметров (`--dry-run`) и сверка размещения с NAS (`--check`) без создания ВМ.
     - Управление поведением и службами: автозапуск при старте NAS (`--autorun`), синхронизация времени (`--sync-time`), профиль ОС (`--windows` / `--linux`), текстовое описание (`--desc`).
     - Сетевые интерфейсы: выбор виртуальной сети (`--network`) и назначение статического MAC-адреса (`--mac`).
     - Тюнинг процессора: прямой проброс инструкций хоста (`--cpu-passthrough`), оптимизации Hyper-V (`--hyperv`), вес планировщика (`--cpu-weight`), привязка к физическим ядрам (`--cpu-pin`).
@@ -73,6 +74,7 @@ syno_cli/
 │   ├── health.py                   # Правила оценки состояния системы и хранилища
 │   ├── monitoring.py               # Параллельный опрос профилей NAS
 │   ├── deletion.py                 # Выполнение удаления и проверка результата DSM
+│   ├── vm_planning.py              # Выбор ресурсов кластера VMM
 │   ├── deployment.py               # Подготовка контейнеров, образов и окружения
 │   ├── deployment_files.py         # Чтение локальных YAML и .env
 │   ├── compose.py                  # Проверка структуры Compose и подготовка проекта
@@ -87,7 +89,8 @@ syno_cli/
 │   │   ├── base.py                 # Проверка записей и преобразование в словари SDK
 │   │   ├── core.py                 # Статус NAS, загрузка ресурсов и накопители
 │   │   ├── deletion.py             # Цели удаления и защита корневых каталогов
-│   │   ├── deployment.py           # Планы запуска Docker и Compose
+│   │   ├── vm_planning.py              # Выбор ресурсов кластера VMM
+│   ├── deployment.py           # Планы запуска Docker и Compose
 │   │   ├── docker.py               # Контейнеры, образы и проекты Compose
 │   │   ├── downloads.py            # Задачи, скорости и результаты пакетных операций
 │   │   ├── file_paths.py           # Проверка путей и имён File Station
@@ -112,6 +115,7 @@ syno_cli/
 │   │   ├── download_station.py     # Управление задачами закачки в Download Station
 │   │   ├── file_station.py         # Файловые операции и потоковая передача в File Station
 │   │   ├── logs.py                 # Чтение и фильтрация журналов событий DSM (Log Center)
+│   │   ├── vmm_payload.py          # Формирование запросов создания ВМ
 │   │   └── vmm.py                  # Управление виртуальными машинами, сетями и образами VMM
 │   ├── commands/
 │   │   ├── __init__.py
@@ -136,6 +140,7 @@ syno_cli/
 │       ├── __init__.py
 │       ├── formatters.py           # Форматирование байтов, скоростей, аптайма и статусов
 │       ├── health.py               # Таблица проверок по профилям
+│       ├── vmm.py                  # Таблицы ресурсов и размещения ВМ
 │       ├── deployment.py           # Предпросмотр запуска Docker и Compose
 │       └── tables.py               # Генераторы консольных таблиц и панелей Rich
 └── tests/
@@ -429,12 +434,23 @@ syno_cli vm images
 # Импорт ISO-образа из файловой системы NAS
 syno_cli vm image-import ubuntu-24.04 /volume1/iso/ubuntu-24.04-live-server.iso --type iso
 
-# Базовое создание виртуальной машины
+# Хосты, хранилища и сети с ID
+syno_cli vm resources --json
+
+# Локальная проверка параметров без входа в DSM
+syno_cli vm create --name test-vm --cpu 2 --memory 2048 --disk 40 --dry-run
+
+# Проверка выбора ресурсов на NAS. Подставьте значения из vm resources
+syno_cli vm create --name test-vm --cpu 2 --memory 2048 --disk 40 \
+  --host "NAS-01" --storage "VM Storage 1" --network "Default Network" --check
+
+# Создание виртуальной машины при однозначном выборе ресурсов
 syno_cli vm create --name test-vm --cpu 2 --memory 2048 --disk 40
 
 # Создание ВМ с расширенной конфигурацией (сети, процессор, автозапуск)
 syno_cli vm create \
   --name prod-srv \
+  --host "NAS-01" \
   --cpu 4 \
   --memory 4096 \
   --disk 80 \
@@ -458,6 +474,23 @@ syno_cli vm restart prod-srv
 syno_cli vm snapshot prod-srv --desc "Перед обновлением ядра"
 
 ```
+
+#### Как проверить размещение ВМ
+
+| Команда | Обращение к NAS | Результат |
+| --- | --- | --- |
+| `vm resources` | Чтение списков VMM | Имена и ID хостов, хранилищ и сетей |
+| `vm create --dry-run` | Нет | Локальная проверка параметров и план |
+| `vm create --check` | Чтение списков VMM | Выбранные ресурсы и перечень недоступных списков |
+| `vm create` без флагов проверки | Повторный выбор ресурсов и запрос создания | Ответ DSM |
+
+Флаги `--dry-run` и `--check` взаимоисключающие. Оба поддерживают `--json`. Описание из `--desc` в предпросмотр не входит. Память задаётся в МиБ, диск в ГиБ. Для `--mac` нужен ненулевой индивидуальный адрес из шести пар шестнадцатеричных цифр через двоеточие и доступная сеть.
+
+Для `--host`, `--storage` и `--network` сначала проверяется ID, затем полное имя и затем уникальная часть имени. Регистр не учитывается. При нескольких кандидатах укажите ID из `vm resources`. Если запрос не совпал ни с одним элементом доступного списка, создание останавливается. Без параметра автоматически выбирается единственный ресурс. Пустой список сетей допускает создание ВМ без сетевого адаптера, если сеть и MAC не заданы.
+
+В JSON команды `vm resources` поля `hosts`, `repositories` и `networks` содержат массивы объектов с полями `id` и `name`. Пустой массив означает отсутствие ресурсов. Значение `null` означает, что DSM не предоставила список. В результате `--check` такие списки перечислены в `unavailable`. Для совместимости со старой DSM имя хранилища при недоступном списке можно передать напрямую. В таком случае проверить имя локально невозможно. Явно выбранные хост и сеть требуют доступных списков.
+
+Проверка размещения не резервирует ресурсы и не проверяет свободную память, ёмкость, доступность ISO и совместимость настроек с конкретным хостом. Перед созданием CLI запрашивает списки заново. Для воспроизводимого размещения используйте ID. Если резервный API не может передать заданные параметры или однозначно определить хранилище по имени, клиент отказывается от повторной отправки.
 
 ### 4. File Station
 
@@ -650,6 +683,32 @@ if __name__ == "__main__":
 
 Планы хранят значения окружения в памяти для отправки в DSM. Методы `model_dump()` и `model_dump_json()` исключают эти значения и текст YAML. Ответы методов SDK могут содержать исходные данные DSM. Не записывайте их целиком в журналы.
 
+### Планирование виртуальных машин в SDK
+
+`GuestSpec` проверяет параметры при создании объекта. Метод `nas.vmm.plan_guest()` читает списки кластера и возвращает `GuestPlan`. Для нескольких расчётов по одному списку можно один раз вызвать `await nas.vmm.resources()` и передать результат в `plan_guest(spec, resources)`.
+
+```python
+import asyncio
+
+from syno_cli import GuestSpec, SynoDSM
+
+
+async def main() -> None:
+    spec = GuestSpec(
+        name="test-vm", host="NAS-01", storage_name="VM Storage 1",
+        network="Default Network", vcpu_num=2, vram_size_mb=2048, disk_size_gb=40,
+    )
+    async with SynoDSM(profile="home") as nas:
+        plan = await nas.vmm.plan_guest(spec)
+        print(plan.model_dump_json(indent=2))
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Пример только проверяет размещение. Для создания используйте `await nas.vmm.provision_guest(spec)` или `await nas.vmm.create_guest("test-vm", host="NAS-01")`. Неоднозначный выбор вызывает `ConfigurationError`.
+
 ### File Station в SDK
 
 ```python
@@ -686,7 +745,7 @@ if __name__ == "__main__":
 | `nas.docker` | `containers()`, `images()`, `projects()`, `container_stats()`, `inspection(name)` | `list_containers()`, `list_images()`, `list_projects()`, `get_container_stats()`, `inspect_container(name)` |
 | `nas.downloads` | `tasks()` | `list_tasks()` |
 | `nas.logs` | `entries()` | `list_logs()` |
-| `nas.vmm` | `guests()`, `images()` | `list_guests()`, `list_images()` |
+| `nas.vmm` | `guests()`, `images()`, `resources()`, `plan_guest()` | `list_guests()`, `list_images()` |
 
 ```python
 import asyncio

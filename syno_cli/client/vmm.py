@@ -2,33 +2,34 @@
 
 import json
 import logging
-from collections.abc import Sequence
 from typing import Optional
 
 from syno_cli.client.base import BaseSynoClient
+from syno_cli.client.vmm_payload import guest_parameters, legacy_parameters
 from syno_cli.constants import (
-    BYTES_IN_KB,
     DEFAULT_VMM_CPU_WEIGHT,
-    DEFAULT_VMM_DEV_WEIGHT,
     DEFAULT_VMM_DISK_GB,
     DEFAULT_VMM_RAM_MB,
     DEFAULT_VMM_VNIC_VIRTIO,
+    DSM_ERR_UNKNOWN,
 )
-from syno_cli.exceptions import DsmUnsupportedApiError
+from syno_cli.exceptions import DsmApiError, DsmUnsupportedApiError
 from syno_cli.models.base import ApiData
-from syno_cli.models.vmm import ClusterResource, Guest, Host, Network, Repository, VirtualImage
+from syno_cli.models.vmm import (
+    ClusterResource,
+    ClusterResources,
+    Guest,
+    GuestPlan,
+    GuestSpec,
+    Host,
+    Network,
+    Repository,
+    ResourceRef,
+    VirtualImage,
+)
+from syno_cli.vm_planning import plan_guest
 
 logger = logging.getLogger(__name__)
-
-
-def _match_cluster_item(items: Sequence[ClusterResource], query: str | None) -> ClusterResource:
-    """Выбирает ресурс по части имени или ID из непустого списка VMM."""
-    if query:
-        key = query.casefold()
-        for item in items:
-            if key in item.name.casefold() or key == item.id.casefold():
-                return item
-    return items[0]
 
 
 class SynoVmmClient:
@@ -83,13 +84,12 @@ class SynoVmmClient:
         Returns:
             ApiData: Ответ сервера о выполнении операции.
         """
-        clean_name = guest_name.strip("\"'")
         try:
             return await self.base.request(
                 "SYNO.Virtualization.Guest.Action",
                 action,
                 version=1,
-                params={"guest_name": f'"{clean_name}"'},
+                params={"guest_name": json.dumps(guest_name)},
                 http_method="POST",
             )
         except DsmUnsupportedApiError:
@@ -97,7 +97,7 @@ class SynoVmmClient:
                 "SYNO.Virtualization.API.Guest.Action",
                 action,
                 version=1,
-                params={"guest_name": clean_name},
+                params={"guest_name": guest_name},
                 http_method="POST",
             )
 
@@ -147,9 +147,9 @@ class SynoVmmClient:
                 "create",
                 version=1,
                 params={
-                    "image_name": f'"{image_name}"',
-                    "ds_file_path": f'"{ds_file_path}"',
-                    "type": f'"{image_type.lower()}"',
+                    "image_name": json.dumps(image_name),
+                    "ds_file_path": json.dumps(ds_file_path),
+                    "type": json.dumps(image_type.lower()),
                     "storage_names": json.dumps(storages),
                 },
                 http_method="POST",
@@ -168,64 +168,39 @@ class SynoVmmClient:
                 http_method="POST",
             )
 
-    async def _resolve_primary_host(self) -> tuple[str, str]:
-        """Определяет идентификатор и имя основного хоста кластера VMM.
-
-        Returns:
-            tuple[str, str]: Кортеж `(host_id, host_name)`.
-        """
+    async def _resources(
+        self,
+        api: str,
+        key: str,
+        model: type[ClusterResource],
+    ) -> tuple[ResourceRef, ...] | None:
         try:
-            res = await self.base.request(
-                "SYNO.Virtualization.Host", "list", version=1, http_method="POST"
-            )
-            hosts = Host.read_many(res.get("hosts", []))
-            if hosts:
-                return hosts[0].id, hosts[0].name
+            response = await self.base.request(api, "list", version=1, http_method="POST")
         except DsmUnsupportedApiError:
-            logger.debug("Не удалось определить основной хост VMM.")
-        return "", ""
+            return None
+        # На старых DSM пустой объект означает, что каталог не предоставлен.
+        if not response:
+            return None
+        items = model.read_many(response.get(key))
+        if len({item.id.casefold() for item in items}) != len(items):
+            raise DsmApiError(DSM_ERR_UNKNOWN, api, "Повтор ID ресурса VMM")
+        return tuple(ResourceRef(id=item.id, name=item.name) for item in items)
 
-    async def _resolve_storage_repo(self, storage_name: Optional[str]) -> tuple[str, str]:
-        """Определяет UUID и имя хранилища VMM (Repo).
+    async def resources(self) -> ClusterResources:
+        """Получает хосты, хранилища и сети VMM без служебных полей DSM.
 
-        Args:
-            storage_name: Искомое имя или подстрока имени хранилища.
-
-        Returns:
-            tuple[str, str]: Кортеж `(repo_id, repo_name)`.
+        Для недоступных списков возвращает None. При отказе в доступе или повреждении
+        ответа вызывает DsmApiError.
         """
-        try:
-            res = await self.base.request(
-                "SYNO.Virtualization.Repo", "list", version=1, http_method="POST"
-            )
-            repos = Repository.read_many(res.get("repos", []))
-            if repos:
-                target = _match_cluster_item(repos, storage_name)
-                return target.id, target.name
-        except DsmUnsupportedApiError:
-            logger.debug("Не удалось определить хранилище VMM.")
-        return "", storage_name or ""
+        return ClusterResources(
+            hosts=await self._resources("SYNO.Virtualization.Host", "hosts", Host),
+            repositories=await self._resources("SYNO.Virtualization.Repo", "repos", Repository),
+            networks=await self._resources("SYNO.Virtualization.Network", "networks", Network),
+        )
 
-    async def _resolve_network_id(self, network: Optional[str]) -> str:
-        """Определяет UUID виртуальной сети VMM.
-
-        Args:
-            network: Искомое имя или UUID виртуальной сети.
-
-        Returns:
-            str: Идентификатор `network_id` или пустая строка.
-        """
-        try:
-            res = await self.base.request(
-                "SYNO.Virtualization.Network", "list", version=1, http_method="POST"
-            )
-            networks = Network.read_many(res.get("networks", []))
-            if networks:
-                target = _match_cluster_item(networks, network)
-                return target.id
-        except DsmUnsupportedApiError:
-            logger.debug("Не удалось определить сеть VMM.")
-        return ""
+    async def plan_guest(self, spec: GuestSpec) -> GuestPlan:
+        """Проверяет размещение без создания ВМ. Ошибки дают ConfigurationError или DsmApiError."""
+        return plan_guest(spec, await self.resources())
 
     async def create_guest(
         self,
@@ -247,15 +222,18 @@ class SynoVmmClient:
         hyperv: bool = True,
         cpu_weight: int = DEFAULT_VMM_CPU_WEIGHT,
         cpu_pin: int = 0,
+        *,
+        host: str | None = None,
     ) -> ApiData:
         """Создает новую виртуальную машину в Synology Virtual Machine Manager.
 
         Args:
             name: Имя создаваемой виртуальной машины.
+            host: Имя или ID хоста кластера.
             vcpu_num: Количество виртуальных вычислительных ядер (vCPU).
-            vram_size_mb: Объем выделяемой оперативной памяти в мегабайтах.
+            vram_size_mb: Объем выделяемой оперативной памяти в МиБ.
             storage_name: Название хранилища VMM (Repo) или его подстрока.
-            disk_size_gb: Размер первичного виртуального диска в гигабайтах.
+            disk_size_gb: Размер первичного виртуального диска в ГиБ.
             iso_image_name: Путь к установочному ISO-образу или его имя в VMM.
             auto_start: Запустить ли виртуальную машину сразу после создания.
             autorun: Автоматически запускать ВМ при загрузке или перезапуске NAS.
@@ -272,101 +250,56 @@ class SynoVmmClient:
 
         Returns:
             ApiData: Ответ сервера с метаданными созданной виртуальной машины.
+
+        Raises:
+            ValidationError: Некорректные параметры ВМ.
+            ConfigurationError: Невозможно однозначно определить размещение.
+            DsmApiError: Отказ DSM при запросе ресурсов или создании ВМ.
         """
-        host_id, host_name = await self._resolve_primary_host()
-        repo_id, repo_name = await self._resolve_storage_repo(storage_name)
-        net_id = await self._resolve_network_id(network)
+        spec = GuestSpec(
+            name=name,
+            vcpu_num=vcpu_num,
+            vram_size_mb=vram_size_mb,
+            storage_name=storage_name,
+            disk_size_gb=disk_size_gb,
+            iso_image_name=iso_image_name,
+            auto_start=auto_start,
+            autorun=autorun,
+            sync_time=sync_time,
+            is_windows=is_windows,
+            desc=desc,
+            network=network,
+            mac=mac,
+            vnic_type=vnic_type,
+            cpu_passthrough=cpu_passthrough,
+            hyperv=hyperv,
+            cpu_weight=cpu_weight,
+            cpu_pin=cpu_pin,
+            host=host,
+        )
+        return await self.provision_guest(spec)
 
-        vdisks_data = [
-            {
-                "type": "add",
-                "vdisk_mode": 1,
-                "name": "Виртуальный диск 1",
-                "unmap": False,
-                "iops_enable": False,
-                "fua": True,
-                "dev_limit": 0,
-                "dev_reservation": 0,
-                "dev_weight": DEFAULT_VMM_DEV_WEIGHT,
-                "vdisk_size": disk_size_gb,
-                "idx": 0,
-            }
-        ]
+    async def provision_guest(self, spec: GuestSpec) -> ApiData:
+        """Проверяет размещение и создаёт ВМ по спецификации, возвращая ответ DSM.
 
-        vnics_data: list[ApiData] = []
-        if net_id:
-            vnic_entry: ApiData = {
-                "prefer_sriov": False,
-                "vnic_type": vnic_type,
-                "type": "add",
-                "network_id": net_id,
-            }
-            if mac:
-                vnic_entry["mac"] = mac
-            vnics_data.append(vnic_entry)
-
-        iso_data = [iso_image_name, "unmounted"] if iso_image_name else ["unmounted", "unmounted"]
-        clean_name = name.strip("\"'")
-
-        params: ApiData = {
-            "name": f'"{clean_name}"',
-            "vcpu_num": str(vcpu_num),
-            "vram_size": str(vram_size_mb),
-            "repo_id": f'"{repo_id or repo_name}"',
-            "repo_name": f'"{repo_name}"',
-            "host_id": f'"{host_id}"',
-            "repo_host_name": f'"{host_name}"',
-            "boot_from": '"disk"',
-            "bios": '"legacy"',
-            "video_card": '"vmvga"',
-            "machine_type": '"pc"',
-            "cpu_weight": str(cpu_weight),
-            "cpu_passthru": "true" if cpu_passthrough else "false",
-            "hyperv_enlighten": "true" if hyperv else "false",
-            "cpu_pin_num": str(cpu_pin),
-            "poweron_after_create": "true" if auto_start else "false",
-            "auto_sync_guest_time": "true" if sync_time else "false",
-            "serial_console": "true",
-            "usb_version": "0",
-            "is_windows_vm": "true" if is_windows else "false",
-            "use_ovmf": "false",
-            "is_general_vm": "true",
-            "autorun": "1" if autorun else "0",
-            "auto_switch": "0",
-            "kb_layout": '"Default"',
-            "desc": f'"{desc}"',
-            "guest_privilege": "[]",
-            "vdisk_struct": "[]",
-            "usbs": '["unmounted","unmounted","unmounted","unmounted"]',
-            "iso_images": json.dumps(iso_data),
-            "vdisks": json.dumps(vdisks_data),
-            "vnics": json.dumps(vnics_data),
-        }
-
+        При неоднозначном размещении или потере настроек в резервном API вызывает
+        ConfigurationError. Другие отказы DSM передаются как DsmApiError.
+        """
+        plan = await self.plan_guest(spec)
         try:
             return await self.base.request(
                 "SYNO.Virtualization.Guest",
                 "create",
                 version=1,
-                params=params,
+                params=guest_parameters(plan),
                 http_method="POST",
             )
         except DsmUnsupportedApiError:
-            disk_bytes = int(disk_size_gb * (BYTES_IN_KB**3))
-            fallback_params: ApiData = {
-                "guest_name": clean_name,
-                "vcpu_num": vcpu_num,
-                "vram_size": vram_size_mb,
-                "storage_name": storage_name or repo_name,
-                "vdisks": [{"create_type": 0, "vdisk_size": disk_bytes}],
-            }
-            if iso_image_name:
-                fallback_params["iso_images"] = [iso_image_name, "unmounted"]
             return await self.base.request(
                 "SYNO.Virtualization.API.Guest",
                 "create",
                 version=1,
-                params=fallback_params,
+                params=legacy_parameters(plan),
                 http_method="POST",
             )
 
@@ -380,13 +313,15 @@ class SynoVmmClient:
         Returns:
             ApiData: Информация о созданном снимке.
         """
-        clean_name = guest_name.strip("\"'")
         try:
             return await self.base.request(
                 "SYNO.Virtualization.Snapshot",
                 "create",
                 version=1,
-                params={"guest_name": f'"{clean_name}"', "description": f'"{description}"'},
+                params={
+                    "guest_name": json.dumps(guest_name),
+                    "description": json.dumps(description),
+                },
                 http_method="POST",
             )
         except DsmUnsupportedApiError:
@@ -394,6 +329,6 @@ class SynoVmmClient:
                 "SYNO.Virtualization.API.Snapshot",
                 "create",
                 version=1,
-                params={"guest_name": clean_name, "description": description},
+                params={"guest_name": guest_name, "description": description},
                 http_method="POST",
             )

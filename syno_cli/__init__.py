@@ -38,8 +38,10 @@ from syno_cli.models.health import (
 )
 from syno_cli.models.integrity import FileIntegrity
 from syno_cli.models.profile import ConnectionProfile
+from syno_cli.models.vmm import ClusterResources, GuestPlan, GuestSpec, ResourceRef
 from syno_cli.monitoring import check_health
 from syno_cli.profiles import ProfileStore
+from syno_cli.vm_planning import plan_guest
 
 __all__ = [
     "SynoDSM",
@@ -75,6 +77,11 @@ __all__ = [
     "SynoLogsClient",
     "SynoDownloadStationClient",
     "SynoVmmClient",
+    "ClusterResources",
+    "GuestSpec",
+    "GuestPlan",
+    "ResourceRef",
+    "plan_guest",
     "SynoSettings",
     "settings",
     "ExitCode",
