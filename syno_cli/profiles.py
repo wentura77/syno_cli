@@ -1,6 +1,9 @@
 """Локальное хранилище профилей NAS и выбор настроек подключения."""
 
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from pydantic import ValidationError
 
@@ -8,21 +11,25 @@ from syno_cli import config
 from syno_cli.config import ProfileSettings, SynoSettings
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.models.profile import DEFAULT_PROFILE, ConnectionProfile, profile_name
-from syno_cli.private_files import private_opener, replace_private
+from syno_cli.private_files import (
+    FileVersion,
+    locked_version,
+    read_private,
+    remove_version,
+    unlink_locked,
+    write_version,
+)
 from syno_cli.profile_access import clear_access
 
-_MAX_CONFIG_BYTES = 16_384
+_MAX_CONFIG_BYTES: Final = 16_384
 
 
-def _read(path: Path) -> str:
-    with path.open("rb") as stream:
-        data = stream.read(_MAX_CONFIG_BYTES + 1)
-    if len(data) > _MAX_CONFIG_BYTES:
-        raise ConfigurationError("Превышен допустимый размер файла профиля.")
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ConfigurationError("Неверная кодировка файла профиля.") from None
+@dataclass(frozen=True, slots=True)
+class ProfileSnapshot:
+    """Проверенные настройки NAS и версия файла на момент чтения."""
+
+    profile: ConnectionProfile
+    version: FileVersion
 
 
 class ProfileStore:
@@ -42,7 +49,7 @@ class ProfileStore:
         return sorted(
             profile_name(path.stem.removeprefix("nas-"))
             for path in self.directory.glob("nas-*.json")
-            if path.is_file() and not path.is_symlink()
+            if not path.is_symlink() and path.is_file()
         )
 
     def create(self, name: str, host: str, port: int, backend: str, ca_cert: Path | None) -> None:
@@ -62,22 +69,25 @@ class ProfileStore:
 
     def add(self, profile: ConnectionProfile) -> None:
         """Создаёт профиль без перезаписи. Дубликат вызывает ConfigurationError."""
+        content = profile.model_dump_json(indent=2) + "\n"
+        if len(content.encode("utf-8")) > _MAX_CONFIG_BYTES:
+            raise ConfigurationError("Превышен допустимый размер файла профиля.")
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
-            with open(
-                self._path(profile.name), "x", encoding="utf-8", opener=private_opener
-            ) as stream:
-                stream.write(profile.model_dump_json(indent=2) + "\n")
+            write_version(self._path(profile.name), content, None)
         except FileExistsError:
             raise ConfigurationError("Профиль с таким именем уже существует.") from None
 
-    def load(self, name: str) -> ConnectionProfile:
-        """Возвращает профиль по имени или вызывает ConfigurationError при неверных данных."""
-        path = self._path(name)
-        if path.is_symlink():
-            raise ConfigurationError("Символическая ссылка вместо профиля недопустима.")
+    def snapshot(self, name: str) -> ProfileSnapshot:
+        """Читает профиль и версию одного файла для последующего подтверждения.
+
+        Raises:
+            ConfigurationError: Профиль отсутствует или некорректен.
+            OSError: Файл недоступен.
+        """
         try:
-            result = ConnectionProfile.model_validate_json(_read(path))
+            record = read_private(self._path(name), _MAX_CONFIG_BYTES)
+            result = ConnectionProfile.model_validate_json(record.content)
         except FileNotFoundError:
             raise ConfigurationError(
                 "Профиль не найден. Проверьте syno_cli profile list."
@@ -86,28 +96,47 @@ class ProfileStore:
             raise ConfigurationError("Неверный формат профиля NAS.") from None
         if result.name != name:
             raise ConfigurationError("Имя в настройках профиля не совпадает с именем файла.")
-        return result
+        return ProfileSnapshot(result, record.version)
+
+    def load(self, name: str) -> ConnectionProfile:
+        """Возвращает профиль по имени или вызывает ConfigurationError при неверных данных."""
+        return self.snapshot(name).profile
+
+    def _selection(self) -> tuple[str, FileVersion | None]:
+        try:
+            record = read_private(self._active, _MAX_CONFIG_BYTES)
+        except FileNotFoundError:
+            return DEFAULT_PROFILE, None
+        try:
+            text = record.content.decode("utf-8")
+            name = text.removesuffix("\r\n") if text.endswith("\r\n") else text.removesuffix("\n")
+            return profile_name(name), record.version
+        except ValueError:
+            raise ConfigurationError("Повреждён файл выбора профиля active.") from None
 
     def active(self) -> str:
         """Возвращает сохранённое имя или default. Некорректный выбор вызывает ConfigurationError."""
-        if self._active.is_symlink():
-            raise ConfigurationError("Символическая ссылка вместо выбора профиля недопустима.")
-        try:
-            return profile_name(_read(self._active).rstrip("\r\n"))
-        except FileNotFoundError:
-            return DEFAULT_PROFILE
+        name, _ = self._selection()
+        return name
 
     def select(self, name: str) -> None:
-        """Запоминает проверенный профиль для CLI. Неизвестное имя вызывает ConfigurationError."""
+        """Сохраняет выбор CLI. Повреждение или конфликт версии вызывает ConfigurationError."""
+        current, version = self._selection()
         if name == DEFAULT_PROFILE:
-            self._active.unlink(missing_ok=True)
+            if version is not None:
+                remove_version(self._active, version)
             return
-        self.load(name)
-        replace_private(self._active, name + "\n")
+        target = self.snapshot(name)
+        # Удаление этого профиля и выбор его другим клиентом несовместимы.
+        with locked_version(self._path(name), target.version):
+            if current != name:
+                write_version(self._active, name + "\n", version)
 
     def settings(self, name: str) -> ProfileSettings:
         """Строит изолированные настройки по имени или вызывает ConfigurationError."""
-        profile = self.load(name)
+        return self._settings_for(self.load(name))
+
+    def _settings_for(self, profile: ConnectionProfile) -> ProfileSettings:
         key = profile.storage_key
         return ProfileSettings(
             host=profile.host,
@@ -119,16 +148,33 @@ class ProfileStore:
             session_file=self.cache / f"session-{key}.enc",
         )
 
-    def remove(self, name: str) -> None:
-        """Удаляет именованный профиль и его секреты. При ошибке очистки сохраняет настройки."""
+    def remove(self, name: str, *, expected: ProfileSnapshot | None = None) -> None:
+        """Удаляет профиль и его секреты при совпадении с подтверждённым снимком.
+
+        Raises:
+            ConfigurationError: Профиль изменён, повреждён или защищён от удаления.
+            OSError: Файл недоступен или занят.
+            KeyringError: Не удалось очистить системную связку.
+        """
         if name == DEFAULT_PROFILE:
             raise ConfigurationError("Настройки default нельзя удалить как именованный профиль.")
-        settings = self.settings(name)
-        is_active = self.active() == name
-        clear_access(settings)
-        self._path(name).unlink()
-        if is_active:
-            self.select(DEFAULT_PROFILE)
+        target = self.snapshot(name)
+        if expected is not None and target != expected:
+            raise ConfigurationError(
+                "Профиль изменился после запроса подтверждения. Повторите команду."
+            )
+        path = self._path(name)
+        with ExitStack() as locks:
+            locks.enter_context(locked_version(path, target.version))
+            current, version = self._selection()
+            selected_version = version if current == name else None
+            if selected_version is not None:
+                locks.enter_context(locked_version(self._active, selected_version))
+            clear_access(self._settings_for(target.profile))
+            unlink_locked(path, target.version)
+            # Старые клиенты не учитывают блокировки и могут сменить выбор во время очистки.
+            if selected_version is not None and self._selection() == (name, selected_version):
+                unlink_locked(self._active, selected_version)
 
 
 def resolve_settings(

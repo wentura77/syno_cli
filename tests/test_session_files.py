@@ -118,7 +118,7 @@ def test_busy_session_preserves_file_and_releases_lock(tmp_path: Path) -> None:
     storage.save({"sid": "original"})
     original = path.read_bytes()
     snapshot = private_files.read_private(path, len(original))
-    with private_files._locked_version(path, snapshot.version):
+    with private_files.locked_version(path, snapshot.version):
         storage.save({"sid": "replacement"})
         storage.clear()
         assert path.read_bytes() == original

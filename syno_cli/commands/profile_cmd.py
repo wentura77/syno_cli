@@ -90,7 +90,14 @@ def profile_remove(
     name = profile_name(name)
     if not is_confirmed and (json_output or is_non_interactive()):
         raise ConfigurationError("Для удаления профиля укажите --yes.")
-    if not is_confirmed and not typer.confirm(f"Удалить профиль {name}, пароль и сессию?"):
-        return
-    ProfileStore().remove(name)
+    store = ProfileStore()
+    expected = None
+    if not is_confirmed:
+        expected = store.snapshot(name)
+        target = expected.profile
+        if not typer.confirm(
+            f"Удалить профиль {name} ({target.host}:{target.port}), пароль и сессию?"
+        ):
+            return
+    store.remove(name, expected=expected)
     emit_output({"removed": name}, json_output, lambda _: console.print(f"Профиль {name} удалён."))

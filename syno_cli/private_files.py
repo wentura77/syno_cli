@@ -67,20 +67,26 @@ def read_private(path: Path, limit: int) -> PrivateFile:
     expected = _version(path.lstat())
     if expected.size > limit:
         raise ConfigurationError("Превышен размер файла локального хранилища.")
-    with open(path, "rb", opener=_read_opener) as stream:
-        _require_version(os.fstat(stream.fileno()), expected)
-        data = stream.read(limit + 1)
-        _require_version(os.fstat(stream.fileno()), expected)
+    try:
+        with open(path, "rb", opener=_read_opener) as stream:
+            _require_version(os.fstat(stream.fileno()), expected)
+            data = stream.read(limit + 1)
+            _require_version(os.fstat(stream.fileno()), expected)
+        _require_version(path.lstat(), expected)
+    except FileNotFoundError:
+        # Только отсутствие при первом lstat разрешает переход к настройкам по умолчанию.
+        raise ConfigurationError("Файл локального хранилища исчез при чтении.") from None
     if len(data) > limit or len(data) != expected.size:
         raise ConfigurationError("Изменился размер файла локального хранилища.")
-    _require_version(path.lstat(), expected)
     return PrivateFile(data, expected)
 
 
 @contextmanager
 def _staged_file(path: Path, content: str) -> Iterator[Path]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+    stream = NamedTemporaryFile(
+        mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
+    )
     temporary = Path(stream.name)
     try:
         with stream:
@@ -97,8 +103,13 @@ def replace_private(path: Path, content: str) -> None:
 
 
 @contextmanager
-def _locked_version(path: Path, expected: FileVersion) -> Iterator[None]:
-    """Блокирует короткую фазу записи между клиентами SDK без ожидания занятого файла."""
+def locked_version(path: Path, expected: FileVersion) -> Iterator[None]:
+    """Блокирует указанную версию без ожидания и освобождает её при выходе.
+
+    Raises:
+        ConfigurationError: Путь указывает на другую версию.
+        OSError: Невозможно получить блокировку или открыть файл.
+    """
     if sys.platform == "win32":
         # Windows запрещает замену открытого файла. Система удаляет блокировку при закрытии.
         lock = path.with_name(path.name + ".lock")
@@ -129,7 +140,7 @@ def write_version(path: Path, content: str, expected: FileVersion | None) -> Fil
     with _staged_file(path, content) as temporary:
         version = _version(temporary.stat())
         if expected is not None:
-            with _locked_version(path, expected):
+            with locked_version(path, expected):
                 temporary.replace(path)
         elif sys.platform == "win32":
             temporary.rename(path)
@@ -139,7 +150,18 @@ def write_version(path: Path, content: str, expected: FileVersion | None) -> Fil
         return version
 
 
+def unlink_locked(path: Path, expected: FileVersion) -> None:
+    """Повторно сверяет версию под блокировкой и удаляет файл.
+
+    Raises:
+        ConfigurationError: После получения блокировки файл изменился.
+        OSError: Невозможно проверить или удалить файл.
+    """
+    _require_version(path.lstat(), expected)
+    path.unlink()
+
+
 def remove_version(path: Path, expected: FileVersion) -> None:
     """Удаляет только указанную версию. При конфликте вызывает ConfigurationError или OSError."""
-    with _locked_version(path, expected):
-        path.unlink()
+    with locked_version(path, expected):
+        unlink_locked(path, expected)
