@@ -11,7 +11,8 @@ from keyring.backends.null import Keyring as NullKeyring
 from keyring.errors import KeyringError
 from typer.testing import CliRunner
 
-from syno_cli import ExitCode, ProfileStore, SynoSettings
+from syno_cli import ConfigurationError, ExitCode, ProfileStore, SynoSettings
+from syno_cli import credential_storage as credentials
 from syno_cli.commands.main import app
 from syno_cli.credential_storage import KEYRING_AUTH_ACCOUNT, KEYRING_AUTH_SERVICE, get_credentials
 from syno_cli.session_storage import EncryptedFileStorage, KeyringStorage
@@ -125,8 +126,13 @@ def test_silent_delete(
 
 def test_file_delete_error(settings: SynoSettings, ring: dict[tuple[str, str], str]) -> None:
     """Ошибку удаления файла получает вызывающий скрипт без раскрытия пути."""
-    settings.credentials_file.mkdir()
-    result = runner.invoke(app, _CLEAR)
+    assert runner.invoke(app, _STORE, input=token_urlsafe()).exit_code == 0
+    with patch(
+        "syno_cli.credential_storage.remove_version",
+        side_effect=PermissionError(str(settings.credentials_file)),
+    ):
+        result = runner.invoke(app, _CLEAR)
+    assert settings.credentials_file.exists()
     assert result.exit_code == ExitCode.NETWORK_ERROR and not result.stdout
     assert json.loads(result.stderr)["error"] == "NetworkError"
     assert str(settings.credentials_file) not in result.output
@@ -171,8 +177,8 @@ def test_clear_after_switch_to_file(
     """Очистка default удаляет и прежнюю пару ключей после смены хранилища."""
     ring[_PASSWORD] = token_urlsafe()
     ring[_SID] = token_urlsafe()
-    settings.session_file.touch()
-    settings.credentials_file.touch()
+    assert runner.invoke(app, _STORE, input=token_urlsafe()).exit_code == 0
+    EncryptedFileStorage(settings.session_file).save({"sid": token_urlsafe()})
     result = runner.invoke(app, _CLEAR)
     assert result.exit_code == 0 and not ring
     assert not settings.credentials_file.exists() and not settings.session_file.exists()
@@ -212,3 +218,165 @@ def test_oversized_password_file(settings: SynoSettings) -> None:
     result = runner.invoke(app, _STATUS)
     assert result.exit_code == 3 and not result.stdout
     assert "размер" in json.loads(result.stderr)["detail"]
+
+
+@pytest.mark.parametrize("args", [_STORE, _CLEAR])
+@pytest.mark.parametrize("content", [b"", b"document", b'{"user":"operator","password":"value"}'])
+def test_unrecognized_password_file_preserves_access(
+    settings: SynoSettings, ring: dict[tuple[str, str], str], args: list[str], content: bytes
+) -> None:
+    """Отказ проверки пароля предшествует удалению SID и очистке связки."""
+    settings.credentials_file.write_bytes(content)
+    EncryptedFileStorage(settings.session_file).save({"sid": token_urlsafe()})
+    session = settings.session_file.read_bytes()
+    ring[_SID] = token_urlsafe()
+    ring[_PASSWORD] = token_urlsafe()
+    previous = ring.copy()
+    result = runner.invoke(app, args, input=token_urlsafe())
+    assert result.exit_code == ExitCode.VALIDATION_ERROR and not result.stdout
+    assert json.loads(result.stderr)["error"] == "ConfigurationError"
+    assert settings.credentials_file.read_bytes() == content
+    assert settings.session_file.read_bytes() == session
+    assert ring == previous
+
+
+@pytest.mark.parametrize("content", [b"", b"document", b'{"sid":"legacy"}'])
+def test_clear_rejects_unverified_session(
+    settings: SynoSettings, ring: dict[tuple[str, str], str], content: bytes
+) -> None:
+    """Чужой кэш блокирует очистку до изменения сохранённого пароля или keyring."""
+    assert runner.invoke(app, _STORE, input=token_urlsafe()).exit_code == 0
+    original = settings.credentials_file.read_bytes()
+    settings.session_file.write_bytes(content)
+    ring[_SID] = token_urlsafe()
+    previous = ring.copy()
+    result = runner.invoke(app, _CLEAR)
+    assert result.exit_code == ExitCode.VALIDATION_ERROR and not result.stdout
+    assert settings.credentials_file.read_bytes() == original
+    assert settings.session_file.read_bytes() == content and ring == previous
+
+
+def test_same_password_and_session_path(settings: SynoSettings) -> None:
+    """Конфликт путей обнаруживается ещё до создания первого файла."""
+    settings.session_file = settings.credentials_file
+    result = runner.invoke(app, _STORE, input=token_urlsafe())
+    assert result.exit_code == ExitCode.VALIDATION_ERROR and not settings.credentials_file.exists()
+
+
+@pytest.mark.parametrize("args", [_STORE, _CLEAR, _STATUS])
+def test_trailing_bytes_in_password_file(
+    settings: SynoSettings, args: list[str], ring: dict[tuple[str, str], str]
+) -> None:
+    """Данные после подписанной записи исключают чтение, замену и удаление."""
+    secret = token_urlsafe()
+    assert runner.invoke(app, _STORE, input=secret).exit_code == 0
+    path = settings.credentials_file
+    original = path.read_bytes() + b"\x00\xff"
+    path.write_bytes(original)
+    assert get_credentials("file", path) is None
+    result = runner.invoke(app, args, input=token_urlsafe())
+    assert result.exit_code == ExitCode.VALIDATION_ERROR and not result.stdout
+    assert path.read_bytes() == original and secret not in result.output
+
+
+@pytest.mark.parametrize("artifact", ["password", "session"])
+def test_profile_removal_preserves_mismatched_files(artifact: str) -> None:
+    """При подмене файла данными другого профиля выбор и оба файла сохраняются."""
+    store = ProfileStore()
+    for name in ("work", "home"):
+        store.create(name, "same.invalid", 5001, "file", None)
+        store.select(name)
+        assert runner.invoke(app, _STORE, input=token_urlsafe()).exit_code == 0
+        settings = store.settings(name)
+        scope = [settings.base_url, "operator", False, "", settings.profile_key]
+        EncryptedFileStorage(settings.session_file).save({"sid": token_urlsafe(), "scope": scope})
+    work, home = store.settings("work"), store.settings("home")
+    if artifact == "password":
+        home.credentials_file.write_bytes(work.credentials_file.read_bytes())
+    else:
+        home.session_file.write_bytes(work.session_file.read_bytes())
+    password = home.credentials_file.read_bytes()
+    session = home.session_file.read_bytes()
+    result = runner.invoke(app, ["profile", "remove", "home", "-y", "-j"])
+    assert result.exit_code == ExitCode.VALIDATION_ERROR and not result.stdout
+    assert store.active() == "home" and "home" in store.names()
+    assert home.credentials_file.read_bytes() == password
+    assert home.session_file.read_bytes() == session
+
+
+@pytest.mark.parametrize("should_remove", [False, True])
+def test_file_replaced_after_check(settings: SynoSettings, should_remove: bool) -> None:
+    """Подготовленная операция не меняет чужой файл, появившийся во время сброса SID."""
+    path = settings.credentials_file
+    credentials.save_credentials_to_file("operator", token_urlsafe(), path)
+    if should_remove:
+        change = credentials.prepare_credential_removal(path, None)
+    else:
+        change = credentials.prepare_credential_write("operator", token_urlsafe(), path)
+    replacement = path.with_suffix(".new")
+    original = token_urlsafe().encode()
+    replacement.write_bytes(original)
+    replacement.replace(path)
+    with pytest.raises(ConfigurationError):
+        change.apply()
+    assert path.read_bytes() == original
+
+
+def test_sdk_refuses_credential_symlink(
+    settings: SynoSettings, ring: dict[tuple[str, str], str]
+) -> None:
+    """SDK отклоняет ссылку даже при правильных реквизитах в целевом файле."""
+    link = settings.credentials_file
+    target = link.with_suffix(".original")
+    credentials.save_credentials_to_file("operator", token_urlsafe(), target)
+    original = target.read_bytes()
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("ОС запрещает создание символических ссылок")
+    ring[_PASSWORD] = token_urlsafe()
+    assert credentials.load_credentials_from_file(link) is None
+    with pytest.raises(ConfigurationError):
+        credentials.save_credentials_to_file("operator", token_urlsafe(), link)
+    with pytest.raises(ConfigurationError):
+        credentials.clear_stored_credentials(link)
+    assert link.is_symlink() and target.read_bytes() == original and _PASSWORD in ring
+
+
+def test_sdk_rotate_and_clear_credentials(
+    settings: SynoSettings, ring: dict[tuple[str, str], str]
+) -> None:
+    """Прямые вызовы SDK поддерживают повторное сохранение и идемпотентную очистку."""
+    path = settings.credentials_file
+    for _ in range(2):
+        secret = token_urlsafe()
+        credentials.save_credentials_to_file("operator", secret, path)
+        assert credentials.load_credentials_from_file(path) == ("operator", secret)
+    ring[_PASSWORD] = token_urlsafe()
+    for _ in range(2):
+        credentials.clear_stored_credentials(path)
+        assert not path.exists() and not ring
+
+
+@pytest.mark.parametrize("args", [_STORE, _CLEAR])
+def test_directory_is_not_a_credential_file(
+    settings: SynoSettings, ring: dict[tuple[str, str], str], args: list[str]
+) -> None:
+    """Некорректный тип пути — ошибка конфигурации до попытки удаления."""
+    settings.credentials_file.mkdir()
+    result = runner.invoke(app, args, input=token_urlsafe())
+    assert result.exit_code == ExitCode.VALIDATION_ERROR and not result.stdout
+    assert settings.credentials_file.is_dir()
+    assert str(settings.credentials_file) not in result.output
+
+
+def test_keyring_rotation_checks_session_file_first(
+    settings: SynoSettings, ring: dict[tuple[str, str], str]
+) -> None:
+    """Ошибка пути кэша не должна сбрасывать SID в keyring при смене пароля."""
+    settings.session_backend = "keyring"
+    settings.session_file.write_bytes(b"other document")
+    ring[_SID] = token_urlsafe()
+    previous = ring.copy()
+    result = runner.invoke(app, _STORE, input=token_urlsafe())
+    assert result.exit_code == ExitCode.VALIDATION_ERROR and ring == previous

@@ -170,7 +170,7 @@ def test_errors_never_echo_credentials(flags: list[str]) -> None:
     result = runner.invoke(app, ["status", *flags], env={"SYNO_PORT": secret})
     assert result.exit_code == ExitCode.VALIDATION_ERROR
     assert secret not in result.output
-    with patch("syno_cli.profile_access.save_credentials_to_file", side_effect=OSError(secret)):
+    with patch("syno_cli.profile_access.prepare_credential_write", side_effect=OSError(secret)):
         result = runner.invoke(
             app, ["auth", "store", "-u", "operator"], input=f"{secret}\n{secret}\n"
         )

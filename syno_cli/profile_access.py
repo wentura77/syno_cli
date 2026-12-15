@@ -1,16 +1,18 @@
 """Жизненный цикл пароля и локального кэша одного профиля DSM."""
 
+from os.path import realpath
 from typing import Literal
 
 from syno_cli.config import SynoSettings
 from syno_cli.credential_storage import (
     clear_profile_password,
-    clear_stored_credentials,
-    save_credentials_to_file,
+    prepare_credential_removal,
+    prepare_credential_write,
     save_credentials_to_keyring,
 )
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.keyring_access import is_keyring_available
+from syno_cli.private_files import remove_version
 from syno_cli.session_storage import EncryptedFileStorage, clear_profile_session
 
 _Backend = Literal["file", "keyring"]
@@ -28,11 +30,14 @@ def _storage_target(settings: SynoSettings, backend: str | None) -> _Backend:
 
 
 def _reset_session(settings: SynoSettings, should_clear_keyring: bool) -> None:
-    if should_clear_keyring:
+    if settings.profile_key and should_clear_keyring:
         clear_profile_session(settings.profile_key)
-        if settings.profile_key:
-            return
-    EncryptedFileStorage(settings.session_file).invalidate()
+        return
+    version = EncryptedFileStorage(settings.session_file).profile_version(settings.profile_key)
+    if should_clear_keyring:
+        clear_profile_session(None)
+    if version is not None:
+        remove_version(settings.session_file, version)
 
 
 def store_access(
@@ -49,32 +54,40 @@ def store_access(
     should_clear_keyring = target == "keyring" or (
         backend is not None and _storage_target(settings, None) == "keyring"
     )
-    _reset_session(settings, should_clear_keyring)
     if target == "keyring":
+        _reset_session(settings, should_clear_keyring)
         save_credentials_to_keyring(username, password, profile_key=settings.profile_key)
-    else:
-        save_credentials_to_file(
-            username, password, settings.credentials_file, profile_key=settings.profile_key
-        )
+        return target
+
+    if realpath(settings.credentials_file) == realpath(settings.session_file):
+        raise ConfigurationError("Укажите разные пути для пароля и кэша сессии.")
+    change = prepare_credential_write(
+        username, password, settings.credentials_file, profile_key=settings.profile_key
+    )
+    _reset_session(settings, should_clear_keyring)
+    change.apply()
     return target
 
 
 def clear_access(settings: SynoSettings) -> None:
-    """Удаляет локальный SID и пароль. Сбой файла или keyring прерывает операцию."""
-    if settings.profile_key:
-        if settings.session_backend == "keyring":
-            clear_profile_session(settings.profile_key)
-            clear_profile_password(settings.profile_key)
-            return
-        settings.session_file.unlink(missing_ok=True)
-        settings.credentials_file.unlink(missing_ok=True)
+    """Проверяет локальные файлы до очистки SID, пароля и связки ключей.
+
+    Raises:
+        ConfigurationError: Чужая запись или изменение не подтверждено.
+        OSError: Невозможно прочитать или удалить файл.
+        KeyringError: Системное хранилище недоступно.
+    """
+    if settings.profile_key and settings.session_backend == "keyring":
+        clear_profile_session(settings.profile_key)
+        clear_profile_password(settings.profile_key)
         return
 
+    change = prepare_credential_removal(settings.credentials_file, settings.profile_key)
     # После смены backend у default могут остаться записи в обоих хранилищах.
-    should_clear_keyring = settings.session_backend == "keyring" or is_keyring_available(
-        is_strict=True
+    should_clear_keyring = settings.profile_key is None and (
+        settings.session_backend == "keyring" or is_keyring_available(is_strict=True)
     )
+    _reset_session(settings, should_clear_keyring)
     if should_clear_keyring:
-        clear_profile_session(None)
-    settings.session_file.unlink(missing_ok=True)
-    clear_stored_credentials(settings.credentials_file, should_clear_keyring=should_clear_keyring)
+        clear_profile_password(None)
+    change.apply()

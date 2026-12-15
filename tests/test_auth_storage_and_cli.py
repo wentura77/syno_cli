@@ -17,6 +17,7 @@ from syno_cli.credential_storage import (
     load_credentials_from_file,
     save_credentials_to_file,
 )
+from syno_cli.session_storage import EncryptedFileStorage
 
 runner = CliRunner()
 
@@ -133,7 +134,7 @@ def test_cli_auth_clear_removes_artifacts(tmp_path: Path, ring: dict[tuple[str, 
     cred_file = tmp_path / "to_delete.enc"
     session_file = tmp_path / "session_to_delete.json"
     save_credentials_to_file("cleanup_user", "Pass!999", cred_file)
-    session_file.write_text('{"sid": "old_sid"}', encoding="utf-8")
+    EncryptedFileStorage(session_file).save({"sid": "old_sid"})
 
     assert cred_file.exists()
     assert session_file.exists()

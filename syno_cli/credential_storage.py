@@ -8,16 +8,17 @@
 """
 
 import logging
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal, Optional
 
-from cryptography.fernet import InvalidToken
+from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.keyring_access import delete_entry, is_keyring_available, read_entry, write_entry
-from syno_cli.private_files import read_private, replace_private
-from syno_cli.session_storage import get_host_cipher
+from syno_cli.private_files import FileVersion, read_private, remove_version, write_version
+from syno_cli.session_storage import decrypt_record, get_host_cipher
 
 logger = logging.getLogger(__name__)
 
@@ -46,23 +47,77 @@ def _decode(raw: bytes | str, key: str | None) -> tuple[str, str]:
     return data.user, data.password
 
 
+@dataclass(frozen=True, slots=True)
+class _CredentialSnapshot:
+    """Реквизиты и версия файла, из которого они прочитаны."""
+
+    credentials: tuple[str, str] = field(repr=False)
+    version: FileVersion
+
+
+def _read_file(
+    path: Path, key: str | None, cipher: Fernet | None = None
+) -> _CredentialSnapshot | None:
+    try:
+        snapshot = read_private(path, _MAX_CREDENTIAL_BYTES)
+    except FileNotFoundError:
+        return None
+    try:
+        raw = decrypt_record(cipher or get_host_cipher(), snapshot.content)
+        return _CredentialSnapshot(_decode(raw, key), snapshot.version)
+    except (InvalidToken, ValidationError):
+        raise ConfigurationError("Файл учётных данных не распознан. Проверьте путь.") from None
+
+
+@dataclass(frozen=True, slots=True)
+class CredentialFileChange:
+    """Проверенное изменение файла без хранения пароля в открытом виде."""
+
+    path: Path
+    version: FileVersion | None
+    encrypted: str | None = field(repr=False)
+
+    def apply(self) -> None:
+        """Применяет изменение. При конфликте или сбое вызывает ConfigurationError или OSError."""
+        if self.encrypted is not None:
+            write_version(self.path, self.encrypted, self.version)
+        elif self.version is not None:
+            remove_version(self.path, self.version)
+
+
+def prepare_credential_write(
+    username: str, password: str, file_path: Path, *, profile_key: str | None = None
+) -> CredentialFileChange:
+    """Шифрует реквизиты и проверяет прежний файл до сброса сессии.
+
+    Raises:
+        ConfigurationError: Чужая запись, ошибка формата или превышение лимита.
+        OSError: Невозможно прочитать файл.
+    """
+    try:
+        record = _Credentials(user=username, password=password, profile_key=profile_key)
+    except ValidationError:
+        raise ConfigurationError("Проверьте имя пользователя и пароль.") from None
+    cipher = get_host_cipher()
+    encrypted = cipher.encrypt(record.model_dump_json(exclude_none=True).encode("utf-8"))
+    if len(encrypted) > _MAX_CREDENTIAL_BYTES:
+        raise ConfigurationError("Слишком большой объём учётных данных для файлового хранилища.")
+    previous = _read_file(file_path, profile_key, cipher)
+    version = previous.version if previous is not None else None
+    return CredentialFileChange(file_path, version, encrypted.decode("ascii"))
+
+
+def prepare_credential_removal(path: Path, profile_key: str | None) -> CredentialFileChange:
+    """Проверяет файл перед удалением. При отказе вызывает ConfigurationError или OSError."""
+    previous = _read_file(path, profile_key)
+    return CredentialFileChange(path, previous.version if previous is not None else None, None)
+
+
 def save_credentials_to_file(
     username: str, password: str, file_path: Path, *, profile_key: str | None = None
 ) -> None:
-    """Шифрует логин и пароль ключом текущей машины и сохраняет в файл конфигурации.
-
-    Args:
-        username: Имя пользователя Synology DSM.
-        password: Пароль пользователя DSM.
-        file_path: Путь к зашифрованному файлу учетных данных.
-        profile_key: Ключ профиля или None для общего хранилища.
-    """
-    record = _Credentials(user=username, password=password, profile_key=profile_key)
-    payload = record.model_dump_json(exclude_none=True).encode("utf-8")
-    encrypted = get_host_cipher().encrypt(payload)
-    if len(encrypted) > _MAX_CREDENTIAL_BYTES:
-        raise ConfigurationError("Слишком большой объём учётных данных для файлового хранилища.")
-    replace_private(file_path, encrypted.decode("ascii"))
+    """Записывает зашифрованные реквизиты профиля. При отказе вызывает ConfigurationError или OSError."""
+    prepare_credential_write(username, password, file_path, profile_key=profile_key).apply()
 
 
 def load_credentials_from_file(
@@ -78,13 +133,11 @@ def load_credentials_from_file(
         Optional[tuple[str, str]]: Кортеж `(username, password)` или `None`.
     """
     try:
-        content = read_private(file_path, _MAX_CREDENTIAL_BYTES).content.strip()
-        return _decode(get_host_cipher().decrypt(content), profile_key)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:
+        record = _read_file(file_path, profile_key)
+        return record.credentials if record is not None else None
+    except (OSError, ConfigurationError) as exc:
         logger.debug("Не удалось расшифровать файл учетных данных (%s)", type(exc).__name__)
-    return None
+        return None
 
 
 def save_credentials_to_keyring(
@@ -118,11 +171,12 @@ def clear_profile_password(profile_key: str | None) -> None:
 
 def clear_stored_credentials(file_path: Path, *, should_clear_keyring: bool | None = None) -> None:
     """Удаляет пароль default из доступного keyring и файла. Ошибки удаления передаются выше."""
+    change = prepare_credential_removal(file_path, None)
     if should_clear_keyring is None:
         should_clear_keyring = is_keyring_available(is_strict=True)
     if should_clear_keyring:
         clear_profile_password(None)
-    file_path.unlink(missing_ok=True)
+    change.apply()
 
 
 def has_stored_credentials(
@@ -135,20 +189,15 @@ def has_stored_credentials(
         KeyringError: Системная служба недоступна.
         OSError: Невозможно прочитать файл.
     """
-    raw: bytes | str | None = None
-    if backend == "keyring" or (backend == "auto" and is_keyring_available(is_strict=True)):
-        raw = read_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT)
-        if raw is None and backend == "keyring":
-            return False
+    if backend == "file" or (backend == "auto" and not is_keyring_available(is_strict=True)):
+        return _read_file(path, profile_key) is not None
+    raw = read_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT)
+    if raw is None:
+        return backend == "auto" and _read_file(path, profile_key) is not None
     try:
-        if raw is None:
-            content = read_private(path, _MAX_CREDENTIAL_BYTES).content.strip()
-            raw = get_host_cipher().decrypt(content)
         _decode(raw, profile_key)
         return True
-    except FileNotFoundError:
-        return False
-    except (InvalidToken, ValidationError):
+    except ValidationError:
         raise ConfigurationError("Не удалось проверить сохранённые учётные данные.") from None
 
 

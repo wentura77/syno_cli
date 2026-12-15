@@ -173,7 +173,7 @@ def test_stdin_password_lifecycle() -> None:
 )
 def test_invalid_stdin(payload: bytes) -> None:
     """Повреждённые или слишком большие данные не перезаписывают пароль."""
-    with patch("syno_cli.profile_access.save_credentials_to_file") as save:
+    with patch("syno_cli.profile_access.prepare_credential_write") as save:
         result = runner.invoke(app, [*_AUTOMATION, *_STORE], input=payload)
     save.assert_not_called()
     assert result.exit_code == 3 and not result.stdout, result.output

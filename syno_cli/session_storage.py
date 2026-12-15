@@ -134,6 +134,17 @@ def get_host_cipher() -> Fernet:
     return Fernet(key)
 
 
+def decrypt_record(cipher: Fernet, token: bytes) -> bytes:
+    """Расшифровывает целую запись. Ошибка подписи или кодировки вызывает InvalidToken."""
+    # Декодер Fernet может пропустить посторонние байты вокруг корректной записи.
+    try:
+        if base64.urlsafe_b64encode(base64.urlsafe_b64decode(token)) != token:
+            raise InvalidToken
+    except ValueError:
+        raise InvalidToken from None
+    return cipher.decrypt(token)
+
+
 class BaseSessionStorage(ABC):
     """Абстрактный базовый класс бэкенда хранения сессии."""
 
@@ -166,6 +177,20 @@ def _has_session_id(data: object) -> TypeGuard[dict[str, object]]:
     return isinstance(sid, str) and bool(sid.strip())
 
 
+# SessionManager добавляет ключ именованного профиля после URL, логина, режима TLS и CA.
+_DEFAULT_SCOPE_SIZE: Final = 4
+
+
+def _matches_profile(scope: object, profile_key: str | None) -> bool:
+    if scope is None:
+        return profile_key is None
+    if not isinstance(scope, list):
+        return False
+    if profile_key is None:
+        return len(scope) == _DEFAULT_SCOPE_SIZE
+    return len(scope) == _DEFAULT_SCOPE_SIZE + 1 and scope[-1] == profile_key
+
+
 class EncryptedFileStorage(BaseSessionStorage):
     """Файловое хранилище сессии с шифрованием Fernet и привязкой к хосту."""
 
@@ -191,16 +216,24 @@ class EncryptedFileStorage(BaseSessionStorage):
         if cipher is None:
             cipher = get_host_cipher()
         try:
-            token = snapshot.content
-            # Fernet допускает лишние байты в Base64. Для изменения файла важна вся запись.
-            if base64.urlsafe_b64encode(base64.urlsafe_b64decode(token)) != token:
-                raise ValueError
-            data: object = json.loads(cipher.decrypt(token))
+            data: object = json.loads(decrypt_record(cipher, snapshot.content))
             if not _has_session_id(data):
                 raise ValueError
         except (InvalidToken, ValueError, RecursionError):
             raise ConfigurationError("Файл кэша не распознан. Проверьте путь к сессии.") from None
         return data, snapshot.version
+
+    def profile_version(self, profile_key: str | None) -> FileVersion | None:
+        """Возвращает версию кэша профиля или None при отсутствии файла.
+
+        Raises:
+            ConfigurationError: Нераспознанная запись или кэш другого профиля.
+            OSError: Невозможно прочитать файл.
+        """
+        data, version = self._read_session()
+        if version is not None and not _matches_profile(data.get("scope"), profile_key):
+            raise ConfigurationError("Кэш сессии не соответствует выбранному профилю.")
+        return version
 
     def _checked_version(self, cipher: Fernet | None = None) -> FileVersion | None:
         _, current = self._read_session(cipher)
