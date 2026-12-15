@@ -1,5 +1,7 @@
 """Проверяемые операции с отдельными записями системной связки ключей."""
 
+from collections.abc import Callable
+
 import keyring
 from keyring.backends import fail, null
 from keyring.errors import KeyringError
@@ -27,7 +29,10 @@ def read_entry(service: str, account: str) -> str | None:
     try:
         if isinstance(keyring.get_keyring(), null.Keyring):
             raise KeyringError("Отключено системное хранилище.")
-        return keyring.get_password(service, account)
+        value = keyring.get_password(service, account)
+        if value is not None and not isinstance(value, str):
+            raise KeyringError("Неизвестный формат записи.")
+        return value
     except Exception:
         raise KeyringError("Не удалось прочитать запись keyring.") from None
 
@@ -42,9 +47,19 @@ def write_entry(service: str, account: str, value: str) -> None:
         raise ConfigurationError("Хранилище keyring не подтвердило запись.")
 
 
-def delete_entry(service: str, account: str) -> None:
-    """Удаляет существующую запись. Сбой или остаток записи вызывает ошибку хранилища."""
-    if read_entry(service, account) is None:
+def delete_entry(
+    service: str, account: str, *, check_current: Callable[[str | None], None] | None = None
+) -> None:
+    """Удаляет запись после проверки текущего значения и подтверждает отсутствие.
+
+    Raises:
+        ConfigurationError: Проверка отклонила запись или удаление не подтверждено.
+        KeyringError: Системная служба недоступна.
+    """
+    current = read_entry(service, account)
+    if check_current is not None:
+        check_current(current)
+    if current is None:
         return
     try:
         keyring.delete_password(service, account)

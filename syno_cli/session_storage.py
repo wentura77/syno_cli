@@ -13,15 +13,16 @@
 
 import base64
 import getpass
+import hashlib
 import json
 import logging
 import platform
 import subprocess
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, TypeGuard
 
-import keyring
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
@@ -32,7 +33,7 @@ from syno_cli.constants import (
     PBKDF2_KEY_LENGTH,
 )
 from syno_cli.exceptions import ConfigurationError
-from syno_cli.keyring_access import delete_entry, is_keyring_available
+from syno_cli.keyring_access import delete_entry, is_keyring_available, read_entry, write_entry
 from syno_cli.private_files import FileVersion, read_private, remove_version, write_version
 
 logger = logging.getLogger(__name__)
@@ -255,6 +256,27 @@ class EncryptedFileStorage(BaseSessionStorage):
             logger.warning("Не удалось удалить файл сессии (%s)", type(exc).__name__)
 
 
+def _entry_digest(raw: str) -> bytes:
+    """Ограничивает размер JSON до разбора и возвращает отпечаток без хранения SID."""
+    if len(raw) > _MAX_SESSION_BYTES:
+        raise ConfigurationError("Превышен размер записи сессии.")
+    encoded = raw.encode("utf-8")
+    if len(encoded) > _MAX_SESSION_BYTES:
+        raise ConfigurationError("Превышен размер записи сессии.")
+    return hashlib.sha256(encoded).digest()
+
+
+def _parse_entry(raw: str) -> dict[str, object]:
+    """Распознаёт JSON с непустым SID. Ошибки формата не содержат исходный текст."""
+    try:
+        data: object = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ConfigurationError("Некорректная запись сессии в keyring.") from None
+    if not _has_session_id(data):
+        raise ConfigurationError("Не найден SID сессии в keyring.")
+    return data
+
+
 class KeyringStorage(BaseSessionStorage):
     """Хранилище сессии в системной связке ключей ОС."""
 
@@ -267,47 +289,62 @@ class KeyringStorage(BaseSessionStorage):
         """
         self.service_name = service_name
         self.session_key = session_key
+        self._has_snapshot = False
+        self._digest: bytes | None = None
 
-    def load(self) -> dict[str, Any]:
-        """Извлекает JSON с данными сессии из системного хранилища паролей.
+    def _check_current(self, raw: str | None) -> None:
+        digest = _entry_digest(raw) if raw is not None else None
+        if self._has_snapshot:
+            if digest != self._digest:
+                raise ConfigurationError("Сессия в keyring уже изменена другим клиентом.")
+            return
+        if raw is not None:
+            _parse_entry(raw)
 
-        Returns:
-            dict[str, Any]: Словарь сессии или пустой словарь.
-        """
+    def load(self) -> dict[str, object]:
+        """Возвращает сессию или пустой словарь при отсутствии записи либо ошибке чтения."""
+        self._has_snapshot = True
+        self._digest = None
         try:
-            data = keyring.get_password(self.service_name, self.session_key)
-            if not data:
+            raw = read_entry(self.service_name, self.session_key)
+            if raw is None:
                 return {}
-            parsed = json.loads(data)
-            return dict(parsed) if isinstance(parsed, dict) else {}
-        except Exception as exc:
-            logger.debug("Не удалось загрузить сессию из keyring (%s)", type(exc).__name__)
+            digest = _entry_digest(raw)
+            data = _parse_entry(raw)
+            self._digest = digest
+            return data
+        except (KeyringError, ValueError):
+            logger.warning("Не удалось прочитать сессию из keyring.")
             return {}
 
-    def save(self, session_data: dict[str, Any]) -> None:
-        """Сохраняет данные сессии в системную связку ключей.
-
-        Args:
-            session_data: Словарь с данными сессии.
+    def save(self, session_data: Mapping[str, object]) -> None:
+        """Сохраняет сессию и проверяет результат повторным чтением.
 
         Raises:
-            KeyringError: Если системная служба ключей недоступна.
+            KeyringError: Конфликт версий, ошибка формата или сбой службы.
         """
-        if not session_data:
+        record = dict(session_data)
+        if not _has_session_id(record):
             return
         try:
-            raw_json = json.dumps(session_data)
-            keyring.set_password(self.service_name, self.session_key, raw_json)
-        except Exception as exc:
-            logger.warning("Ошибка записи сессии в системный keyring (%s)", type(exc).__name__)
+            raw = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
+            digest = _entry_digest(raw)
+            self._check_current(read_entry(self.service_name, self.session_key))
+            write_entry(self.service_name, self.session_key, raw)
+        except (KeyringError, ValueError, TypeError, RecursionError, OverflowError):
             raise KeyringError("Не удалось сохранить сессию в keyring.") from None
+        self._digest = digest
+        self._has_snapshot = True
 
     def clear(self) -> None:
-        """Удаляет запись сессии из системной связки ключей."""
+        """Удаляет проверенную сессию. При конфликте или отказе службы предупреждает клиента."""
         try:
-            keyring.delete_password(self.service_name, self.session_key)
-        except Exception as exc:
-            logger.debug("Запись сессии в keyring не удалена (%s)", type(exc).__name__)
+            delete_entry(self.service_name, self.session_key, check_current=self._check_current)
+        except (KeyringError, ValueError):
+            logger.warning("Не удалось удалить сессию из keyring.")
+            return
+        self._digest = None
+        self._has_snapshot = True
 
 
 def profile_session(key: str) -> KeyringStorage:
