@@ -16,6 +16,7 @@ from syno_cli.config import DEFAULT_SESSION_FILE, SynoSettings
 from syno_cli.constants import SESSION_EXPIRED_CODES
 from syno_cli.exceptions import DsmApiError, DsmAuthError
 from syno_cli.models.network import NetworkPolicy
+from syno_cli.models.session import CachedSession, SessionScope
 from syno_cli.session_storage import BaseSessionStorage, get_session_storage, profile_session
 
 logger = logging.getLogger(__name__)
@@ -49,9 +50,14 @@ class SessionManager:
         self._config = config
         self._network = network
         self.storage = storage
-        self._scope = [config.base_url, config.user, is_insecure, str(config.ca_cert or "")]
+        self._scope: SessionScope = (
+            config.base_url,
+            config.user,
+            is_insecure,
+            str(config.ca_cert or ""),
+        )
         if config.profile_key:
-            self._scope.append(config.profile_key)
+            self._scope = (*self._scope, config.profile_key)
         self._lock = asyncio.Lock()
         self.sid: str | None = None
         self.api_map: ApiMap = {}
@@ -61,9 +67,11 @@ class SessionManager:
     def _restore(self) -> None:
         try:
             data = self.storage.load()
-            if data.get("scope") != self._scope:
+            if not data:
                 return
-            session = auth.CachedSession.model_validate(data)
+            session = CachedSession.model_validate(data)
+            if session.scope != self._scope:
+                return
         except (ValidationError, OSError, KeyringError):
             logger.debug("Не удалось восстановить сессию DSM, потребуется повторный вход.")
             return
@@ -74,7 +82,9 @@ class SessionManager:
         if not self.sid:
             return
         try:
-            self.storage.save({"sid": self.sid, "api_map": self.api_map, "scope": self._scope})
+            self.storage.save(
+                {"sid": self.sid, "api_map": self.api_map, "scope": list(self._scope)}
+            )
         except Exception:
             logger.warning("Не удалось сохранить кэш сессии DSM.")
 

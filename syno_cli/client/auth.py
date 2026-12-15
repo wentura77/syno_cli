@@ -3,37 +3,23 @@
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, RootModel, ValidationError
+from pydantic import BaseModel, Field, RootModel, ValidationError
 
-from syno_cli.client.protocol import ApiMap
 from syno_cli.config import SynoSettings
 from syno_cli.constants import DSM_ERR_BAD_CREDENTIALS, DSM_ERR_UNKNOWN, SESSION_NAME
 from syno_cli.exceptions import DsmAuthError
+from syno_cli.models.session import SessionId
 
 AUTH_API = "SYNO.API.Auth"
 AUTH_VERSION = 6
 AUTH_PATH = "/webapi/auth.cgi"
 
 
-class _Session(BaseModel):
-    """Идентификатор сессии, пригодный для передачи в cookie."""
-
-    model_config = ConfigDict(hide_input_in_errors=True)
-    # Допустимые байты cookie-octet по RFC 6265, разделители cookie исключены.
-    sid: str = Field(pattern=r"^[\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]+$", repr=False)
-
-
-class CachedSession(_Session):
-    """Данные сохранённой сессии после проверки её области действия."""
-
-    api_map: ApiMap = Field(default_factory=dict)
-
-
 class _Success(BaseModel):
     """Успешная авторизация."""
 
     success: Literal[True]
-    data: _Session
+    data: SessionId
 
 
 class _FailureDetail(BaseModel):
