@@ -187,6 +187,11 @@ async def vm_create(
         )
     except ValidationError as error:
         raise _invalid_guest(error) from None
+    return await _run_guest(spec, is_dry_run=is_dry_run, is_check=is_check)
+
+
+async def _run_guest(spec: GuestSpec, *, is_dry_run: bool, is_check: bool) -> CommandResult:
+    """Выбирает локальный предпросмотр, проверку размещения или создание по одной спецификации."""
     if is_dry_run:
         return CommandResult(
             {"dry_run": True, "spec": spec.model_dump()}, lambda _: render_guest(spec, console)
@@ -197,7 +202,7 @@ async def vm_create(
             return CommandResult(plan, lambda _: render_guest(spec, console, plan))
         result = await nas.vmm.provision_guest(spec)
     return CommandResult(
-        result, lambda _: console.print(f"Запрошено создание ВМ {name}", markup=False)
+        result, lambda _: console.print(f"Запрошено создание ВМ {spec.name}", markup=False)
     )
 
 

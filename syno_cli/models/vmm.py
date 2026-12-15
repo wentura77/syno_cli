@@ -1,7 +1,7 @@
 """Виртуальные машины, образы и ресурсы кластера Synology VMM."""
 
 import re
-from typing import Literal
+from typing import Literal, TypeAlias
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -91,6 +91,9 @@ class ResourceRef(_PlanModel):
     name: str
 
 
+ResourceKind: TypeAlias = Literal["hosts", "repositories", "networks"]
+
+
 class ClusterResources(_PlanModel):
     """Списки ресурсов. None означает отсутствие списка в этой версии API."""
 
@@ -104,6 +107,9 @@ class GuestSpec(_PlanModel):
 
     При ошибках типа, размера, имени или MAC-адреса возникает ValidationError.
     """
+
+    # model_copy(update=...) в Pydantic пропускает проверку обновлённых полей.
+    model_config = ConfigDict(revalidate_instances="always")
 
     name: str
     vcpu_num: int = Field(default=1, gt=0)
@@ -152,5 +158,5 @@ class GuestPlan(_PlanModel):
     host: ResourceRef | None
     repository: ResourceRef | None
     network: ResourceRef | None
-    unavailable: tuple[Literal["hosts", "repositories", "networks"], ...]
+    unavailable: tuple[ResourceKind, ...]
     has_ambiguous_storage_name: bool = Field(default=False, exclude=True)

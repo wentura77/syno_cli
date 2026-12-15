@@ -1,5 +1,6 @@
 """Проверки планирования размещения VMM и отсутствия изменений в режимах проверки."""
 
+import asyncio
 import json
 from pathlib import Path
 from secrets import token_urlsafe
@@ -22,6 +23,7 @@ from syno_cli import (
     plan_guest,
 )
 from syno_cli.commands.main import app
+from syno_cli.exceptions import DsmUnsupportedApiError
 from syno_cli.models.base import ApiData
 from tests.dsm import mock_settings, request_params
 
@@ -324,3 +326,117 @@ async def test_quoted_guest_names(cluster: Cluster) -> None:
     assert json.loads(created["name"]) == json.loads(powered["guest_name"]) == name
     assert json.loads(snapshot["guest_name"]) == name
     assert json.loads(snapshot["description"]) == desc
+
+
+@pytest.mark.parametrize("has_catalog", [False, True])
+async def test_custom_adapter_requires_network(cluster: Cluster, has_catalog: bool) -> None:
+    """Нестандартный тип адаптера нельзя отбросить даже при недоступном API сети."""
+    cluster.data["Network"] = {"networks": []} if has_catalog else {}
+    async with cluster.client() as nas:
+        with pytest.raises(ConfigurationError, match="адаптера"):
+            await nas.vmm.create_guest("vm", vnic_type=2)
+    assert cluster.methods == ["list"] * 3
+
+
+async def test_updated_spec_validated_before_discovery(cluster: Cluster) -> None:
+    """Копия с неверными полями отклоняется до выбора ресурсов и обращения к NAS."""
+    invalid = GuestSpec(name="test").model_copy(update={"vcpu_num": 0})
+    with pytest.raises(ValidationError):
+        plan_guest(invalid, DEFAULT)
+    async with cluster.client() as nas:
+        with pytest.raises(ValidationError):
+            await nas.vmm.provision_guest(invalid)
+    assert not cluster.forms
+
+
+@pytest.mark.parametrize("is_legacy", [False, True])
+async def test_uncertain_create_is_not_replayed(cluster: Cluster, is_legacy: bool) -> None:
+    """Тайм-аут после отправки формы не разрешает повторное создание."""
+    if is_legacy:
+        cluster.errors["Guest"] = 102
+    target = "SYNO.Virtualization.API.Guest" if is_legacy else "SYNO.Virtualization.Guest"
+    respond = cluster.request
+
+    def timeout(request: httpx.Request) -> httpx.Response:
+        response = respond(request)
+        if cluster.forms[-1]["api"] == target:
+            raise httpx.ReadTimeout("missing reply", request=request)
+        return response
+
+    with patch.object(cluster, "request", timeout):
+        async with cluster.client() as nas:
+            with pytest.raises(httpx.ReadTimeout):
+                await nas.vmm.create_guest("test")
+    assert cluster.methods.count("create") == (2 if is_legacy else 1)
+    assert sum(form["api"] == target for form in cluster.forms) == 1
+
+
+@pytest.mark.parametrize("failure_index", [0, 3])
+async def test_unrelated_api_failure_stops_provision(cluster: Cluster, failure_index: int) -> None:
+    """Отказ стороннего API не означает отсутствие каталога или метода Guest.create."""
+    async with cluster.client() as nas:
+        replies = [cluster.data[key] for key in ("Host", "Repo", "Network")]
+        error = DsmUnsupportedApiError(102, "SYNO.API.Info")
+        with patch.object(
+            nas.base, "request", side_effect=[*replies[:failure_index], error]
+        ) as send:
+            with pytest.raises(DsmUnsupportedApiError) as raised:
+                await nas.vmm.create_guest("test")
+        assert raised.value is error
+        assert send.await_count == failure_index + 1
+
+
+async def _create_sdk_guest(cluster: Cluster) -> None:
+    async with cluster.client() as nas:
+        await nas.vmm.create_guest(
+            "worker",
+            host="h1",
+            storage_name="r1",
+            network="n1",
+            vcpu_num=3,
+            disk_size_gb=8,
+            vram_size_mb=3072,
+            sync_time=False,
+            hyperv=False,
+            auto_start=True,
+            autorun=True,
+            is_windows=True,
+            cpu_pin=2,
+            cpu_weight=123,
+            cpu_passthrough=False,
+            iso_image_name="boot.iso",
+            desc=cluster.secret,
+            mac="02:00:00:00:00:ab",
+        )
+
+
+def test_cli_and_sdk_submit_same_guest(cluster: Cluster) -> None:
+    """Одинаковые параметры CLI и SDK дают одну и ту же форму без учёта SID."""
+    args = [
+        *CREATE,
+        "--host=h1",
+        "--storage=r1",
+        "--network=n1",
+        "--cpu=3",
+        "--disk=8",
+        "--memory=3072",
+        "--no-sync-time",
+        "--no-hyperv",
+        "--start",
+        "--autorun",
+        "--windows",
+        "--cpu-pin=2",
+        "--cpu-weight=123",
+        "--no-cpu-passthrough",
+        "--iso=boot.iso",
+        f"--desc={cluster.secret}",
+        "--mac=02:00:00:00:00:AB",
+        "-j",
+    ]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0 and cluster.secret not in result.output
+    cli_form = cluster.forms[-1].remove("_sid")
+
+    asyncio.run(_create_sdk_guest(cluster))
+    assert cluster.forms[-1].remove("_sid") == cli_form
+    assert cluster.methods == ["list", "list", "list", "create"] * 2

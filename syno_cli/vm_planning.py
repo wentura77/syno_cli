@@ -1,9 +1,8 @@
 """Детерминированный выбор ресурсов VMM без сетевых вызовов."""
 
-from typing import Literal
-
+from syno_cli.constants import DEFAULT_VMM_VNIC_VIRTIO
 from syno_cli.exceptions import ConfigurationError
-from syno_cli.models.vmm import ClusterResources, GuestPlan, GuestSpec, ResourceRef
+from syno_cli.models.vmm import ClusterResources, GuestPlan, GuestSpec, ResourceKind, ResourceRef
 
 
 def _matches(items: tuple[ResourceRef, ...], query: str | None) -> tuple[ResourceRef, ...]:
@@ -40,32 +39,46 @@ def _select(
     return matches[0]
 
 
-def plan_guest(spec: GuestSpec, resources: ClusterResources) -> GuestPlan:
-    """Выбирает ID, затем точное имя, затем уникальную часть имени.
-
-    Возвращает план ВМ. При неоднозначности или отсутствии запрошенного ресурса
-    вызывает ConfigurationError. Недоступные списки отмечает в unavailable.
-    """
-    host = _select(resources.hosts, spec.host, "Хост")
-    repository = _select(resources.repositories, spec.storage_name, "Хранилище", can_defer=True)
+def _select_network(spec: GuestSpec, resources: ClusterResources) -> ResourceRef | None:
     network = _select(resources.networks, spec.network, "Сеть", can_be_empty=True)
-    if spec.mac and network is None:
+    if network is not None:
+        return network
+    if spec.mac:
         raise ConfigurationError("Для статического MAC нужна доступная сеть VMM.")
-    missing: list[Literal["hosts", "repositories", "networks"]] = []
+    if spec.vnic_type != DEFAULT_VMM_VNIC_VIRTIO:
+        raise ConfigurationError("Для заданного типа сетевого адаптера нужна доступная сеть VMM.")
+    return None
+
+
+def _unavailable(resources: ClusterResources) -> tuple[ResourceKind, ...]:
+    missing: list[ResourceKind] = []
     if resources.hosts is None:
         missing.append("hosts")
     if resources.repositories is None:
         missing.append("repositories")
     if resources.networks is None:
         missing.append("networks")
+    return tuple(missing)
+
+
+def plan_guest(spec: GuestSpec, resources: ClusterResources) -> GuestPlan:
+    """Выбирает ID, затем точное имя, затем уникальную часть имени.
+
+    Возвращает план с недоступными списками в unavailable. При неверных параметрах
+    вызывает ValidationError, при ошибке выбора ресурсов — ConfigurationError.
+    """
+    spec = GuestSpec.model_validate(spec)
+    host = _select(resources.hosts, spec.host, "Хост")
+    repository = _select(resources.repositories, spec.storage_name, "Хранилище", can_defer=True)
+    network = _select_network(spec, resources)
     # Старый API адресует репозиторий по имени, даже когда пользователь выбрал ID.
     names = [item.name.casefold() for item in resources.repositories or ()]
-    ambiguous = repository is not None and names.count(repository.name.casefold()) > 1
+    is_ambiguous = repository is not None and names.count(repository.name.casefold()) > 1
     return GuestPlan(
         spec=spec,
         host=host,
         repository=repository,
         network=network,
-        unavailable=tuple(missing),
-        has_ambiguous_storage_name=ambiguous,
+        unavailable=_unavailable(resources),
+        has_ambiguous_storage_name=is_ambiguous,
     )

@@ -30,6 +30,8 @@ from syno_cli.models.vmm import (
 from syno_cli.vm_planning import plan_guest
 
 logger = logging.getLogger(__name__)
+_GUEST_API = "SYNO.Virtualization.Guest"
+_LEGACY_GUEST_API = "SYNO.Virtualization.API.Guest"
 
 
 class SynoVmmClient:
@@ -55,7 +57,7 @@ class SynoVmmClient:
         """Возвращает виртуальные машины. При отказе или неверном ответе вызывает DsmApiError."""
         try:
             data = await self.base.request(
-                "SYNO.Virtualization.Guest",
+                _GUEST_API,
                 "list",
                 version=1,
                 params={"additional": "true"},
@@ -67,7 +69,7 @@ class SynoVmmClient:
             logger.debug("Не удалось запросить список ВМ, используется резервный API.")
 
         data = await self.base.request(
-            "SYNO.Virtualization.API.Guest",
+            _LEGACY_GUEST_API,
             "list",
             version=1,
             params={"additional": "true"},
@@ -176,7 +178,9 @@ class SynoVmmClient:
     ) -> tuple[ResourceRef, ...] | None:
         try:
             response = await self.base.request(api, "list", version=1, http_method="POST")
-        except DsmUnsupportedApiError:
+        except DsmUnsupportedApiError as error:
+            if error.api_name != api:
+                raise
             return None
         # На старых DSM пустой объект означает, что каталог не предоставлен.
         if not response:
@@ -199,8 +203,12 @@ class SynoVmmClient:
         )
 
     async def plan_guest(self, spec: GuestSpec) -> GuestPlan:
-        """Проверяет размещение без создания ВМ. Ошибки дают ConfigurationError или DsmApiError."""
-        return plan_guest(spec, await self.resources())
+        """Возвращает план без создания ВМ. Некорректная спецификация вызывает ValidationError.
+
+        Ошибки выбора ресурсов вызывают ConfigurationError, отказ DSM — DsmApiError.
+        """
+        checked = GuestSpec.model_validate(spec)
+        return plan_guest(checked, await self.resources())
 
     async def create_guest(
         self,
@@ -282,26 +290,20 @@ class SynoVmmClient:
     async def provision_guest(self, spec: GuestSpec) -> ApiData:
         """Проверяет размещение и создаёт ВМ по спецификации, возвращая ответ DSM.
 
-        При неоднозначном размещении или потере настроек в резервном API вызывает
-        ConfigurationError. Другие отказы DSM передаются как DsmApiError.
+        Некорректные параметры вызывают ValidationError, неоднозначное размещение
+        или потеря настроек — ConfigurationError. Отказ DSM вызывает DsmApiError.
         """
         plan = await self.plan_guest(spec)
         try:
-            return await self.base.request(
-                "SYNO.Virtualization.Guest",
-                "create",
-                version=1,
-                params=guest_parameters(plan),
-                http_method="POST",
-            )
-        except DsmUnsupportedApiError:
-            return await self.base.request(
-                "SYNO.Virtualization.API.Guest",
-                "create",
-                version=1,
-                params=legacy_parameters(plan),
-                http_method="POST",
-            )
+            return await self._submit_guest(_GUEST_API, guest_parameters(plan))
+        except DsmUnsupportedApiError as error:
+            # Отказ другого API не подтверждает, что сервер отклонил именно Guest.create.
+            if error.api_name != _GUEST_API:
+                raise
+        return await self._submit_guest(_LEGACY_GUEST_API, legacy_parameters(plan))
+
+    async def _submit_guest(self, api: str, params: ApiData) -> ApiData:
+        return await self.base.request(api, "create", version=1, params=params, http_method="POST")
 
     async def create_snapshot(self, guest_name: str, description: str = "") -> ApiData:
         """Создает мгновенный снимок (snapshot) состояния виртуальной машины.
