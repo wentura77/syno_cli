@@ -1,6 +1,6 @@
 [project]
 name = "syno-cli"
-version = "0.15.4"
+version = "0.15.5"
 description = "Комплексная CLI-утилита для управления Synology NAS через официальный DSM Web API"
 authors = [{name = "Vitalii Kovrigin", email = "wentura77@gmail.com"}]
 readme = "README.md"

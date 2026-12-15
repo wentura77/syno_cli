@@ -2,13 +2,25 @@
 
 from pathlib import Path
 
-from syno_cli.config import SynoSettings
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
 from syno_cli.exceptions import ConfigurationError
-from syno_cli.private_files import private_opener
+from syno_cli.models.profile import parse_host
+from syno_cli.private_files import write_version
+
+
+class _InitialConnection(BaseModel):
+    """Параметры первого подключения без чтения окружения и файлов настроек."""
+
+    model_config = ConfigDict(strict=True, frozen=True, hide_input_in_errors=True)
+    host: str
+    port: int = Field(ge=1, le=65535)
+
+    _parse_host = field_validator("host")(parse_host)
 
 
 def create_config_file(path: Path, host: str, port: int) -> None:
-    """Создаёт новый пользовательский config.env с HTTPS.
+    """Создаёт новый пользовательский config.env с HTTPS без замены занятого пути.
 
     Args:
         path: Путь для новых настроек.
@@ -20,15 +32,13 @@ def create_config_file(path: Path, host: str, port: int) -> None:
         ValidationError: Некорректный адрес или порт.
         OSError: Каталог или файл недоступен.
     """
-    settings = SynoSettings.model_validate({"host": host, "port": port})
+    settings = _InitialConnection(host=host, port=port)
     if not settings.host:
         raise ConfigurationError("Укажите адрес NAS.")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    content = f"SYNO_HOST={settings.host}\nSYNO_PORT={settings.port}\nSYNO_SECURE=true\n"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
-        with open(path, "x", encoding="utf-8", opener=private_opener) as stream:
-            stream.write(
-                f"SYNO_HOST={settings.host}\nSYNO_PORT={settings.port}\nSYNO_SECURE=true\n"
-            )
+        write_version(path, content, expected=None)
     except FileExistsError:
         raise ConfigurationError(
             "Файл config.env уже существует. Настройки сохранены без изменений."
