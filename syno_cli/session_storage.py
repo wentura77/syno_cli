@@ -195,7 +195,7 @@ class EncryptedFileStorage(BaseSessionStorage):
     ) -> tuple[CachedSession | None, FileVersion | None]:
         """Читает данные и версию вместе. Отсутствие файла отличается от отказа чтения."""
         try:
-            snapshot = read_private(self.file_path, _MAX_SESSION_BYTES)
+            snapshot = read_private(self.file_path, _MAX_SESSION_BYTES, is_secret=True)
         except FileNotFoundError:
             return None, None
 

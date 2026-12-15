@@ -43,6 +43,7 @@ def test_encrypted_session_rejects_foreign_host_file(tmp_path: Path) -> None:
     foreign_cipher = Fernet(Fernet.generate_key())
     foreign_encrypted = foreign_cipher.encrypt(b'{"sid": "stolen_sid"}').decode("utf-8")
     session_file.write_text(foreign_encrypted, encoding="utf-8")
+    session_file.chmod(0o600)
 
     storage = EncryptedFileStorage(session_file)
     loaded = storage.load()

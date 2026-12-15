@@ -227,6 +227,7 @@ def test_unrecognized_password_file_preserves_access(
 ) -> None:
     """Отказ проверки пароля предшествует удалению SID и очистке связки."""
     settings.credentials_file.write_bytes(content)
+    settings.credentials_file.chmod(0o600)
     EncryptedFileStorage(settings.session_file).save({"sid": token_urlsafe()})
     session = settings.session_file.read_bytes()
     ring[_SID] = token_urlsafe()
@@ -248,6 +249,7 @@ def test_clear_rejects_unverified_session(
     assert runner.invoke(app, _STORE, input=token_urlsafe()).exit_code == 0
     original = settings.credentials_file.read_bytes()
     settings.session_file.write_bytes(content)
+    settings.session_file.chmod(0o600)
     ring[_SID] = token_urlsafe()
     previous = ring.copy()
     result = runner.invoke(app, _CLEAR)

@@ -24,6 +24,8 @@ class FileVersion:
     inode: int
     size: int
     modified_ns: int
+    owner: int
+    mode: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,7 +39,9 @@ class PrivateFile:
 def _version(info: os.stat_result) -> FileVersion:
     if not stat.S_ISREG(info.st_mode):
         raise ConfigurationError("Проверьте тип файла локального хранилища.")
-    return FileVersion(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    return FileVersion(
+        info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_uid, info.st_mode
+    )
 
 
 def _require_version(info: os.stat_result, expected: FileVersion) -> None:
@@ -57,14 +61,26 @@ def _read_opener(path: str, flags: int) -> int:
     return os.open(path, flags)
 
 
-def read_private(path: Path, limit: int) -> PrivateFile:
+def _require_secret_access(version: FileVersion) -> None:
+    if sys.platform == "win32":
+        return
+    if version.owner != os.geteuid() or version.mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise ConfigurationError("Проверьте владельца файла секретов и установите права 0600.")
+
+
+def read_private(path: Path, limit: int, *, is_secret: bool = False) -> PrivateFile:
     """Возвращает до limit байт и версию обычного файла без перехода по ссылке.
 
+    Для is_secret на POSIX требуется владелец с эффективным UID процесса
+    и отсутствие прав группы и остальных пользователей.
+
     Raises:
-        ConfigurationError: Неверный тип, превышение лимита или смена файла.
+        ConfigurationError: Неверный тип или права, превышение лимита или смена файла.
         OSError: Невозможно получить доступ к файлу.
     """
     expected = _version(path.lstat())
+    if is_secret:
+        _require_secret_access(expected)
     if expected.size > limit:
         raise ConfigurationError("Превышен размер файла локального хранилища.")
     try:

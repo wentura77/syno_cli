@@ -20,6 +20,7 @@ def test_extra_bytes_are_rejected(tmp_path: Path, suffix: bytes) -> None:
     storage = sessions.EncryptedFileStorage(path)
     original = sessions.get_host_cipher().encrypt(b'{"sid":"ok"}') + suffix
     path.write_bytes(original)
+    path.chmod(0o600)
     assert storage.load() == {}
     storage.save({"sid": "next"})
     storage.clear()

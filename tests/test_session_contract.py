@@ -44,6 +44,7 @@ def test_invalid_cache_preserved(
     path = tmp_path / "session"
     original = get_host_cipher().encrypt(raw.encode())
     path.write_bytes(original)
+    path.chmod(0o600)
     ring[_ENTRY] = raw
     file = EncryptedFileStorage(path)
     keys = KeyringStorage()

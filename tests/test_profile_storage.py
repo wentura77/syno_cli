@@ -95,9 +95,11 @@ async def test_swapping_encrypted_files_does_not_transfer_access() -> None:
             assert path.stat().st_mode & 0o777 == 0o600
         assert sid not in path.read_text() and secret not in path.read_text()
     work.session_file.write_bytes(home.session_file.read_bytes())
+    work.session_file.chmod(0o600)
     async with SynoDSM(profile="work") as nas:
         assert nas.base.sid is None
     work.credentials_file.write_bytes(home.credentials_file.read_bytes())
+    work.credentials_file.chmod(0o600)
     with pytest.raises(ConfigurationError):
         SynoDSM(profile="work")
     assert get_credentials("file", home.credentials_file) is None

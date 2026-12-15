@@ -87,6 +87,7 @@ def test_invalid_credential_file(tmp_path: Path, content: str) -> None:
     """Повреждённый или пустой файл не даёт действующих реквизитов."""
     path = tmp_path / "credentials.enc"
     path.write_text(content, encoding="utf-8")
+    path.chmod(0o600)
     assert credentials.get_credentials("file", path) is None
 
 
@@ -97,6 +98,7 @@ def test_invalid_session_file(tmp_path: Path) -> None:
     storage.save({})
     assert not path.exists()
     path.touch()
+    path.chmod(0o600)
     assert storage.load() == {}
     damaged = sessions.get_host_cipher().encrypt(b"invalid")
     path.write_bytes(damaged)

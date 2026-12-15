@@ -59,7 +59,7 @@ def _read_file(
     path: Path, key: str | None, cipher: Fernet | None = None
 ) -> _CredentialSnapshot | None:
     try:
-        snapshot = read_private(path, _MAX_CREDENTIAL_BYTES)
+        snapshot = read_private(path, _MAX_CREDENTIAL_BYTES, is_secret=True)
     except FileNotFoundError:
         return None
     try:
