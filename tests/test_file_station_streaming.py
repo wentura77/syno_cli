@@ -7,7 +7,7 @@ import pytest
 
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.client.file_station import SynoFileStationClient
-from syno_cli.exceptions import DsmApiError
+from syno_cli.exceptions import ConfigurationError, DsmApiError
 from tests.dsm import mock_settings, request_params
 
 
@@ -114,3 +114,50 @@ async def test_download_file_server_json_error(tmp_path: Path) -> None:
         assert not target_file.exists()
     finally:
         await base.close()
+
+
+@pytest.mark.parametrize(
+    "remote",
+    ["/docs/../a", "/docs//a", "/docs/CON.txt", "/docs/a:stream", "/docs/a.", "/docs/a\\b"],
+)
+async def test_unsafe_download_name_rejected_before_login(tmp_path: Path, remote: str) -> None:
+    """Имя с NAS не должно задавать специальный или неоднозначный локальный путь."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail("Проверка имени должна завершиться до запроса к NAS")
+
+    async with BaseSynoClient(
+        mock_settings(tmp_path / "cache"), httpx.MockTransport(handler)
+    ) as base:
+        with pytest.raises(ConfigurationError):
+            await SynoFileStationClient(base).download_file(remote, tmp_path)
+
+
+@pytest.mark.parametrize("is_directory", [True, False])
+async def test_download_preserves_symlink(tmp_path: Path, is_directory: bool) -> None:
+    """Отказ на ссылке сохраняет и ссылку, и содержимое исходного каталога."""
+    folder = tmp_path / "real"
+    folder.mkdir()
+    original = folder / "data"
+    original.write_bytes(b"old")
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(folder if is_directory else original, target_is_directory=is_directory)
+    except OSError:
+        pytest.skip("ОС запрещает создание символических ссылок")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pytest.fail("Ссылка должна быть отклонена до скачивания")
+
+    async with BaseSynoClient(
+        mock_settings(tmp_path / "cache"), httpx.MockTransport(handler)
+    ) as base:
+        base.sid = "active"
+        base.api_map = {"SYNO.FileStation.Download": {}}
+        with pytest.raises(ConfigurationError):
+            await SynoFileStationClient(base).download_file(
+                "/docs/link", link if is_directory else tmp_path
+            )
+    assert link.is_symlink()
+    assert original.read_bytes() == b"old"
+    assert list(folder.iterdir()) == [original]

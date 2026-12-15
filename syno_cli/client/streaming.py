@@ -1,14 +1,13 @@
 """Потоковое скачивание DSM с атомарной заменой файла назначения."""
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import IO
 
 import httpx
 
+from syno_cli.client.download_target import DownloadTarget
 from syno_cli.client.protocol import ApiCall, Parameters, stream_error
 from syno_cli.client.transport import serialize
 from syno_cli.constants import DOWNLOAD_CHUNK_SIZE
@@ -16,19 +15,6 @@ from syno_cli.exceptions import DsmApiError
 from syno_cli.models.integrity import FileIntegrity
 
 ProgressCallback = Callable[[int, int], None]
-
-
-@contextmanager
-def _destination(target: Path) -> Iterator[IO[bytes]]:
-    # Временный файл на том же томе позволяет заменить цель после закрытия файла на Windows.
-    stream = NamedTemporaryFile(dir=target.parent, suffix=".part", delete=False)
-    temporary = Path(stream.name)
-    try:
-        with stream:
-            yield stream
-        temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _expected_size(response: httpx.Response) -> int | None:
@@ -81,7 +67,7 @@ async def download(
     client: httpx.AsyncClient,
     call: ApiCall,
     params: Parameters,
-    target: Path,
+    target: DownloadTarget,
     progress: ProgressCallback | None,
     integrity: FileIntegrity = FileIntegrity(),
 ) -> Path:
@@ -91,18 +77,19 @@ async def download(
         client: Клиент HTTPX с таймаутами DSM.
         call: Маршрут скачивания и сессия.
         params: Параметры File Station.
-        target: Итоговый путь на локальном диске.
+        target: Снимок пути назначения до начала передачи.
         integrity: Проверки до замены локальной копии.
         progress: Обработчик числа записанных байт и полного размера.
 
     Raises:
         DsmApiError: Вместо файла получен отказ DSM.
         httpx.HTTPError: Ошибка HTTP или транспорта.
+        ConfigurationError: По пути назначения появился специальный файл или ссылка.
         OSError: Невозможно записать или заменить файл.
     """
     query = {**call.routing, **serialize(params)}
     async with client.stream("GET", call.path, params=query, headers=call.headers) as response:
         response.raise_for_status()
-        with _destination(target) as stream:
+        with target.stage() as stream:
             await _write(response, stream, progress, call.api, integrity)
-    return target
+    return target.path

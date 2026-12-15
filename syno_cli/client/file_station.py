@@ -5,7 +5,7 @@ import io
 import json
 import math
 from collections.abc import AsyncGenerator
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import IO, Callable, Optional
 
 import httpx
@@ -19,7 +19,7 @@ from syno_cli.constants import (
 from syno_cli.exceptions import ConfigurationError, CopyTimeoutError, DsmApiError
 from syno_cli.models.base import ApiData
 from syno_cli.models.deletion import deletion_path
-from syno_cli.models.file_paths import file_name, sharing_id, transfer_paths
+from syno_cli.models.file_paths import file_name, local_name, sharing_id, transfer_paths
 from syno_cli.models.file_paths import remote_path as checked_path
 from syno_cli.models.files import (
     CopyStatus,
@@ -279,18 +279,23 @@ class SynoFileStationClient:
 
         Returns:
             Path: Путь к сохраненному локальному файлу.
-        """
-        await self.base.ensure_authenticated()
-        clean_remote = _normalize_remote_path(remote_path)
-        _, ver = self.base.resolve_endpoint("SYNO.FileStation.Download", 2)
 
+        Raises:
+            ConfigurationError: Неоднозначный путь или небезопасное имя назначения.
+            OSError: Ошибка записи или конфликт с изменениями на диске.
+        """
+        clean_remote = checked_path(remote_path)
         dest = local_dest_path.expanduser()
+        if dest.is_symlink():
+            raise ConfigurationError("Путь назначения не должен быть символической ссылкой.")
         if dest.is_dir():
-            target_file = dest / Path(clean_remote).name
+            target_file = dest / local_name(PurePosixPath(clean_remote).name)
         else:
-            dest.parent.mkdir(parents=True, exist_ok=True)
             target_file = dest
 
+        await self.base.ensure_authenticated()
+        _, ver = self.base.resolve_endpoint("SYNO.FileStation.Download", 2)
+        target_file.parent.mkdir(parents=True, exist_ok=True)
         dl_params = {
             "path": json.dumps([clean_remote]) if ver >= 2 else clean_remote,
             "mode": '"download"' if ver >= 2 else "download",

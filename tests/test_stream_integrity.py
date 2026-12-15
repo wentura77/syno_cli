@@ -147,3 +147,35 @@ async def test_compressed_text_download(tmp_path: Path) -> None:
         await base.stream_download("files", "download", {}, target, progress_callback=report)
     assert progress == [(len(content), len(content))]
     assert target.read_bytes() == content
+
+
+@pytest.mark.parametrize("change", ["create", "edit", "replace", "delete"])
+async def test_local_changes_survive_download(tmp_path: Path, change: str) -> None:
+    """Изменения другого процесса во время ответа остаются на диске после отказа публикации."""
+    target = tmp_path / "target"
+    if change != "create":
+        target.write_bytes(b"old")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if change == "delete":
+            target.unlink()
+        elif change == "replace":
+            other = tmp_path / "other"
+            other.write_bytes(b"new")
+            other.replace(target)
+        else:
+            target.write_bytes(b"local")
+        return httpx.Response(200, content=b"remote")
+
+    async with BaseSynoClient(
+        mock_settings(tmp_path / "cache"), httpx.MockTransport(handler)
+    ) as base:
+        base.api_map = {"files": {}}
+        base.sid = "active"
+        with pytest.raises(FileExistsError):
+            await base.stream_download("files", "download", {}, target)
+    if change == "delete":
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == (b"new" if change == "replace" else b"local")
+    assert not list(tmp_path.glob("*.part"))

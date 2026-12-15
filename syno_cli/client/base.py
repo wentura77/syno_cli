@@ -6,6 +6,7 @@ from types import TracebackType
 import httpx
 
 from syno_cli.client import discovery, streaming
+from syno_cli.client.download_target import DownloadTarget
 from syno_cli.client.protocol import ApiCall, ApiData, ApiMap, Files, Parameters, require_object
 from syno_cli.client.retry import ReadRetries, can_retry_read
 from syno_cli.client.session import SessionManager, select_storage
@@ -226,15 +227,18 @@ class BaseSynoClient:
         Raises:
             DsmApiError: Ошибка DSM вместо файла.
             httpx.HTTPError: Ошибка HTTP или транспорта.
-            OSError: Ошибка записи на диск.
+            ConfigurationError: Небезопасный тип файла назначения.
+            OSError: Ошибка записи на диск или конфликт с локальным изменением.
         """
+
+        target = DownloadTarget.capture(target_file)
 
         async def invoke(sid: str) -> Path:
             """Скачивает файл с переданным SID и возвращает итоговый путь."""
             path, version = self.resolve_endpoint(api_name, default_version)
             call = ApiCall(api_name, method, path, version, sid)
             return await streaming.download(
-                self.client, call, params, target_file, progress_callback, integrity
+                self.client, call, params, target, progress_callback, integrity
             )
 
         return await self._session.execute(invoke, retry_auth)
