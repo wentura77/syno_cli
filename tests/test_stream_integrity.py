@@ -86,13 +86,22 @@ async def test_interrupted_download_keeps_destination(
     assert stream.is_closed
 
 
-async def test_text_error_does_not_replace_destination(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("code", "expected"), [(408, 408), ("119", 100), (106.0, 100), (None, 100)]
+)
+async def test_text_error_does_not_replace_destination(
+    tmp_path: Path, code: int | str | float | None, expected: int
+) -> None:
     """Ответ DSM с ошибкой и HTTP 200 не перезаписывает существующий файл."""
     target = tmp_path / "target"
     target.write_bytes(b"old")
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text='{"success":false,"error":{"code":408}}')
+        return httpx.Response(
+            200,
+            json={"success": False, "error": {"code": code}},
+            headers={"content-type": "text/plain"},
+        )
 
     async with BaseSynoClient(
         mock_settings(tmp_path / "cache"), httpx.MockTransport(handler)
@@ -101,7 +110,8 @@ async def test_text_error_does_not_replace_destination(tmp_path: Path) -> None:
         base.sid = "active"
         with pytest.raises(DsmApiError) as error:
             await base.stream_download("files", "download", {}, target)
-        assert error.value.code == 408
+        assert error.value.code == expected
+        assert base.sid == "active"
     assert target.read_bytes() == b"old"
     assert not list(tmp_path.glob("*.part"))
 

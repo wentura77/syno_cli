@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import IO, TypeAlias
 
-from pydantic import BaseModel, ConfigDict, JsonValue, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, JsonValue, StrictBool, ValidationError, field_validator
 
 from syno_cli.constants import AUTH_ERROR_CODES, DSM_ERR_UNKNOWN, UNSUPPORTED_API_CODES
 from syno_cli.exceptions import DsmApiError, DsmAuthError, DsmUnsupportedApiError
@@ -48,6 +48,13 @@ class _Error(BaseModel):
     """Числовой код ошибки DSM."""
 
     code: int = DSM_ERR_UNKNOWN
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def _parse_code(cls, value: JsonValue) -> int:
+        # Приведение строки или float к коду истечения SID может повторно отправить POST.
+        # Сохраняем отказ DSM, чтобы при скачивании он не считался содержимым файла.
+        return value if type(value) is int else DSM_ERR_UNKNOWN
 
 
 class _Reply(BaseModel):

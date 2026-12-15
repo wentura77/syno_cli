@@ -8,6 +8,7 @@ import pytest
 
 from syno_cli import BaseSynoClient, DsmApiError, DsmAuthError, SynoDSM
 from syno_cli.client.protocol import records
+from syno_cli.constants import DSM_ERR_UNKNOWN
 from tests.dsm import mock_settings, request_params
 
 
@@ -150,3 +151,29 @@ def test_invalid_record_containers() -> None:
         records("not a list")
     with pytest.raises(DsmApiError):
         records([1])
+
+
+@pytest.mark.parametrize("code", ["119", 106.0, "107", "102", 103.0, "104", True])
+async def test_invalid_dsm_code_never_replays_post(
+    tmp_path: Path, code: str | float | bool
+) -> None:
+    """Нецелочисленный код не разрешает повторную авторизацию или запасной API."""
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        api = request_params(request)["api"]
+        calls.append(api)
+        if api == "SYNO.API.Auth":
+            return httpx.Response(200, json={"success": True, "data": {"sid": "next"}})
+        return httpx.Response(200, json={"success": False, "error": {"code": code}})
+
+    async with SynoDSM(
+        settings=mock_settings(tmp_path / "sid"), transport=httpx.MockTransport(handler)
+    ) as nas:
+        nas.base.sid = "active"
+        nas.base.api_map = {"SYNO.Virtualization.Snapshot": {}}
+        with pytest.raises(DsmApiError) as error:
+            await nas.vmm.create_snapshot("test")
+        assert calls == ["SYNO.Virtualization.Snapshot"]
+        assert error.value.code == DSM_ERR_UNKNOWN
+        assert nas.base.sid == "active"
