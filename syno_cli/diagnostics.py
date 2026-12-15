@@ -44,9 +44,8 @@ class ConnectionReport(BaseModel):
 
 
 def _settings(profile: str, ca_cert: Path | None) -> SynoSettings:
-    config = resolve_settings(profile, None, {"ca_cert": ca_cert} if ca_cert else {})
-    if not config.host:
-        raise ConfigurationError("Укажите адрес NAS в SYNO_HOST или выполните syno_cli init.")
+    config = resolve_settings(profile, ca_cert=ca_cert)
+    config.require_host()
     if not config.secure:
         raise ConfigurationError("Для проверки сертификата включите HTTPS через SYNO_SECURE=true.")
     return config

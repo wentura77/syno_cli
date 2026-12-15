@@ -10,7 +10,7 @@ from syno_cli.client.protocol import ApiCall, ApiData, ApiMap, Files, Parameters
 from syno_cli.client.retry import ReadRetries, can_retry_read
 from syno_cli.client.session import SessionManager, select_storage
 from syno_cli.client.transport import can_replay, create_client, send, serialize
-from syno_cli.config import SynoSettings
+from syno_cli.config import SynoSettings, connection_snapshot
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.models.base import ApiResult
 from syno_cli.models.integrity import FileIntegrity
@@ -47,15 +47,22 @@ class BaseSynoClient:
         Raises:
             ConfigurationError: Неполные параметры подключения или неверные настройки TLS.
         """
-        self.config = resolve_settings(profile, config, {}).model_copy()
+        self.config = connection_snapshot(resolve_settings(profile, config))
         if self.config.profile_key and session_backend not in {None, self.config.session_backend}:
             raise ConfigurationError("Хранилище сессии задано профилем.")
+        self.config.require_host()
         self.config.load_secured_credentials()
         self.config.require_connection()
         backend = storage if storage is not None else select_storage(self.config, session_backend)
         self.network = network
-        self.client = create_client(self.config, transport, is_insecure, network)
-        self._session = SessionManager(self.client, self.config, backend, is_insecure, network)
+        self._session = SessionManager(
+            lambda: create_client(self.config, transport, is_insecure, network),
+            self.config,
+            backend,
+            is_insecure,
+            network,
+        )
+        self.client = self._session.client
 
     @property
     def storage(self) -> BaseSessionStorage:

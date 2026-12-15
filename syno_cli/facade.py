@@ -77,21 +77,19 @@ class SynoDSM:
             storage: Хранилище сессии, приоритетнее session_backend.
             transport: Кастомный HTTP-транспорт для тестирования.
         """
-        options: dict[str, str | int | bool | Path | None] = {
-            "host": host,
-            "ca_cert": ca_cert,
-            "port": port,
-            "user": user,
-            "password": password,
-            "secure": secure,
-            "otp_code": otp_code,
-            "session_file": session_file,
-            "session_backend": session_backend,
-        }
         cfg = resolve_settings(
-            profile, settings, {k: v for k, v in options.items() if v is not None}
+            profile,
+            settings,
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            secure=secure,
+            otp_code=otp_code,
+            session_file=session_file,
+            session_backend=session_backend,
+            ca_cert=ca_cert,
         )
-
         self.base = BaseSynoClient(
             config=cfg,
             storage=storage,

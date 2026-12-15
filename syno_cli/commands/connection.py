@@ -82,11 +82,8 @@ def select_connection() -> SelectedConnection:
     """Фиксирует параметры без доступа к хранилищам. Отсутствие адреса вызывает ConfigurationError."""
     options = _options.get()
     profile = options.selected()
-    settings = resolve_settings(
-        profile, None, {"ca_cert": options.ca_cert} if options.ca_cert else {}
-    )
-    if not settings.host:
-        raise ConfigurationError("Укажите адрес NAS в SYNO_HOST или выполните syno_cli init.")
+    settings = resolve_settings(profile, ca_cert=options.ca_cert)
+    settings.require_host()
     return SelectedConnection(
         profile, settings, options.is_insecure, options.should_prompt_otp, options.network
     )

@@ -40,13 +40,12 @@ class SessionManager:
 
     def __init__(
         self,
-        client: httpx.AsyncClient,
+        client_factory: Callable[[], httpx.AsyncClient],
         config: SynoSettings,
         storage: BaseSessionStorage,
         is_insecure: bool,
         network: NetworkPolicy,
     ) -> None:
-        self._client = client
         self._config = config
         self._network = network
         self.storage = storage
@@ -63,6 +62,8 @@ class SessionManager:
         self.api_map: ApiMap = {}
         self._has_discovered = False
         self._restore()
+        # При исключении из внешнего хранилища ещё нет владельца для вызова aclose().
+        self.client = client_factory()
 
     def _restore(self) -> None:
         try:
@@ -91,7 +92,7 @@ class SessionManager:
     def clear(self) -> None:
         """Удаляет локальный SID, cookie HTTPX и кэш сессии."""
         self.sid = None
-        self._client.cookies.clear()
+        self.client.cookies.clear()
         try:
             self.storage.clear()
         except Exception:
@@ -100,7 +101,7 @@ class SessionManager:
     async def discover(self) -> ApiMap:
         """Обновляет карту API и возвращает её. Ошибки DSM и HTTP передаются вызывающему."""
         self.api_map = await ReadRetries(self._network.retries).run(
-            lambda: discovery.discover(self._client)
+            lambda: discovery.discover(self.client)
         )
         self._has_discovered = True
         self._save()
@@ -130,7 +131,7 @@ class SessionManager:
 
     async def _login(self, otp_code: str | None) -> str:
         try:
-            self.sid = await auth.login(self._client, self._config, self._auth_endpoint(), otp_code)
+            self.sid = await auth.login(self.client, self._config, self._auth_endpoint(), otp_code)
         except DsmAuthError:
             self.clear()
             raise
@@ -149,7 +150,7 @@ class SessionManager:
             if not self.sid:
                 return
             try:
-                await auth.logout(self._client, self._auth_endpoint(), self.sid)
+                await auth.logout(self.client, self._auth_endpoint(), self.sid)
             finally:
                 self.clear()
 

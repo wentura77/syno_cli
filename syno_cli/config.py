@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal, Optional
 
 from platformdirs import user_cache_dir, user_config_dir
-from pydantic import Field, field_validator
+from pydantic import Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from syno_cli.constants import DEFAULT_HTTPS_PORT
@@ -73,14 +73,18 @@ class SynoSettings(BaseSettings):
         """Возвращает None для прежнего общего хранилища."""
         return None
 
+    def require_host(self) -> None:
+        """Проверяет наличие адреса до чтения реквизитов. При отсутствии вызывает ConfigurationError."""
+        if not self.host:
+            raise ConfigurationError("Укажите адрес NAS в SYNO_HOST или выполните syno_cli init.")
+
     def require_connection(self) -> None:
         """Проверяет параметры до обращения к сети.
 
         Raises:
             ConfigurationError: Адрес или учетные данные отсутствуют.
         """
-        if not self.host:
-            raise ConfigurationError("Укажите адрес NAS в SYNO_HOST.")
+        self.require_host()
         if not self.user.strip() or not self.password:
             if self.profile_key:
                 raise ConfigurationError(
@@ -118,16 +122,10 @@ class SynoSettings(BaseSettings):
             self.user, self.password = creds
 
 
-class ProfileSettings(SynoSettings):
-    """Настройки именованного NAS только из параметров профиля и аргументов SDK."""
+class _ExplicitSettings(SynoSettings):
+    """Настройки из готового снимка без повторного чтения окружения и файлов."""
 
     model_config = SettingsConfigDict(env_file=None)
-    storage_key: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
-
-    @property
-    def profile_key(self) -> str:
-        """Возвращает ключ изолированного хранилища профиля."""
-        return self.storage_key
 
     @classmethod
     def settings_customise_sources(
@@ -140,6 +138,57 @@ class ProfileSettings(SynoSettings):
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         """Исключает глобальные источники, чтобы не передать пароль другого NAS."""
         return (init_settings,)
+
+
+_ProfileBinding = tuple[str, int, bool, str, Path, Path, str]
+
+
+class ProfileSettings(_ExplicitSettings):
+    """Настройки именованного NAS только из параметров профиля и аргументов SDK."""
+
+    storage_key: str = Field(pattern=r"^[0-9a-f]{64}$", repr=False)
+
+    _original: _ProfileBinding = PrivateAttr()
+
+    def model_post_init(self, context: object) -> None:
+        """Фиксирует адрес и хранилища профиля после первой проверки полей."""
+        self._original = self._binding()
+
+    def _binding(self) -> _ProfileBinding:
+        # CA и реквизиты можно переопределять для одного подключения.
+        return (
+            self.host,
+            self.port,
+            self.secure,
+            self.session_backend,
+            self.credentials_file,
+            self.session_file,
+            self.storage_key,
+        )
+
+    @property
+    def profile_key(self) -> str:
+        """Возвращает ключ профиля. При подмене адреса или путей вызывает ConfigurationError."""
+        if self._original != self._binding():
+            raise ConfigurationError(
+                "Адрес или хранилище профиля изменены. Загрузите профиль заново."
+            )
+        return self.storage_key
+
+
+def connection_snapshot(settings: SynoSettings) -> SynoSettings:
+    """Проверяет параметры без повторного чтения источников и возвращает независимую копию.
+
+    Неверные поля вызывают ValidationError, изменение привязки профиля — ConfigurationError.
+    """
+    key = settings.profile_key
+    model = ProfileSettings if isinstance(settings, ProfileSettings) else _ExplicitSettings
+    # model_copy(update=...) пропускает валидацию, а model_dump() исключает пароль и OTP.
+    fields = {name: value for name, value in settings if name in model.model_fields}
+    snapshot = model.model_validate(fields)
+    if snapshot.profile_key != key:
+        raise ConfigurationError("Не удалось сохранить привязку к профилю.")
+    return snapshot
 
 
 def __getattr__(name: str) -> SynoSettings:

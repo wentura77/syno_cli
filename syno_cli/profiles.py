@@ -208,30 +208,55 @@ class ProfileStore:
 
 def resolve_settings(
     profile: str | None,
-    settings: SynoSettings | None,
-    overrides: dict[str, str | int | bool | Path],
+    settings: SynoSettings | None = None,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    user: str | None = None,
+    password: str | None = None,
+    secure: bool | None = None,
+    otp_code: str | None = None,
+    session_file: Path | None = None,
+    session_backend: str | None = None,
+    ca_cert: Path | None = None,
 ) -> SynoSettings:
-    """Выбирает настройки SDK без неявного переключения на последний профиль CLI.
+    """Выбирает настройки подключения без чтения пароля из защищённого хранилища.
 
-    Args:
-        profile: Имя явного профиля или None для прежней конфигурации.
-        settings: Переданные приложением настройки.
-        overrides: Аргументы подключения SDK без отсутствующих значений.
-
-    Raises:
-        ConfigurationError: Неизвестный профиль или несовместимые параметры.
+    Именованный профиль допускает разовые реквизиты и CA. Готовые настройки имеют
+    приоритет над аргументами адреса и входа. Для обычного подключения явно заданные
+    параметры имеют приоритет над окружением. Конфликт вызывает ConfigurationError,
+    неверные значения вызывают ValidationError.
     """
-    if profile is not None and profile != DEFAULT_PROFILE:
-        if settings is not None or overrides.keys() - {"user", "password", "otp_code", "ca_cert"}:
-            raise ConfigurationError(
-                "Профиль несовместим с явным адресом, настройками или путём сессии."
-            )
-        selected = ProfileStore().settings(profile)
-        if not overrides:
-            return selected
-        return ProfileSettings.model_validate({**selected.model_dump(), **overrides})
-    if settings is None:
-        return SynoSettings.model_validate(overrides)
-    if "ca_cert" in overrides:
-        return settings.model_copy(update={"ca_cert": overrides["ca_cert"]})
-    return settings
+    if settings is not None:
+        return _provided_settings(profile, settings, ca_cert)
+
+    access = {"user": user, "password": password, "otp_code": otp_code, "ca_cert": ca_cert}
+    target = {
+        "host": host,
+        "port": port,
+        "secure": secure,
+        "session_file": session_file,
+        "session_backend": session_backend,
+    }
+    if profile is None or profile == DEFAULT_PROFILE:
+        values = {key: value for key, value in (target | access).items() if value is not None}
+        return SynoSettings.model_validate(values)
+    if any(value is not None for value in target.values()):
+        raise ConfigurationError("Профиль несовместим с явным адресом или путём сессии.")
+    selected = ProfileStore().settings(profile)
+    overrides = {key: value for key, value in access.items() if value is not None}
+    if not overrides:
+        return selected
+    return ProfileSettings.model_validate({**selected.model_dump(), **overrides})
+
+
+def _provided_settings(
+    profile: str | None, settings: SynoSettings, ca_cert: Path | None
+) -> SynoSettings:
+    if profile not in (None, DEFAULT_PROFILE):
+        raise ConfigurationError("Профиль несовместим с явными настройками.")
+    if ca_cert is None:
+        return settings
+    selected = settings.model_copy()
+    selected.ca_cert = ca_cert
+    return selected
