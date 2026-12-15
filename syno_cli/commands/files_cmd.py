@@ -42,8 +42,11 @@ Recursive = Annotated[
 
 
 def _summary(summary: TransferSummary) -> CommandResult:
-    return summary, lambda _: typer.echo(
-        f"Передано файлов: {summary.files}, каталогов: {summary.directories}. Путь: {summary.destination}"
+    return CommandResult(
+        summary,
+        lambda _: typer.echo(
+            f"Передано файлов: {summary.files}, каталогов: {summary.directories}. Путь: {summary.destination}"
+        ),
     )
 
 
@@ -102,7 +105,7 @@ async def files_ls(
     _ = json_output
     async with create_client() as nas:
         items = await nas.files.list_dir(path)
-        return items, lambda d: render_files(d, path, sort_by=sort, reverse=reverse)
+        return CommandResult(items, lambda d: render_files(d, path, sort_by=sort, reverse=reverse))
 
 
 @files_app.command("mkdir")
@@ -129,7 +132,7 @@ async def files_mkdir(
     _ = json_output
     async with create_client() as nas:
         res = await nas.files.mkdir(parent_path, name)
-        return (
+        return CommandResult(
             res,
             lambda _: console.print(
                 f"[bold green]✓ Папка '{parent_path.rstrip('/')}/{name}' создана[/bold green]"
@@ -191,7 +194,9 @@ async def _upload_one(
         if should_verify:
             data["sha256"] = await verify_upload(nas.files, source, folder)
     suffix = " SHA-256 проверен." if should_verify else ""
-    return data, lambda _: typer.echo(f"Файл '{source.name}' загружен в '{folder}'.{suffix}")
+    return CommandResult(
+        data, lambda _: typer.echo(f"Файл '{source.name}' загружен в '{folder}'.{suffix}")
+    )
 
 
 @files_app.command("download")
@@ -231,8 +236,9 @@ async def files_download(
                 progress_callback=advance if progress else None,
                 integrity=integrity,
             )
-    return {"saved_path": str(saved.resolve())}, lambda _: typer.echo(
-        f"Файл успешно сохранен: {saved.resolve()}"
+    return CommandResult(
+        {"saved_path": str(saved.resolve())},
+        lambda _: typer.echo(f"Файл успешно сохранен: {saved.resolve()}"),
     )
 
 

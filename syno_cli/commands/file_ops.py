@@ -70,12 +70,13 @@ async def transfer(
             source, destination, remove_src=is_move, overwrite=overwrite
         )
         if not should_wait:
-            return {"taskid": task.taskid}, lambda _: typer.echo(
-                f"Задача запущена. Проверка: files task {task.taskid}"
+            return CommandResult(
+                {"taskid": task.taskid},
+                lambda _: typer.echo(f"Задача запущена. Проверка: files task {task.taskid}"),
             )
         status = await nas.files.wait_copy_move(task.taskid, timeout=timeout)
-    return {**status, "taskid": task.taskid}, lambda _: typer.echo(
-        f"Задача {task.taskid} завершена."
+    return CommandResult(
+        {**status, "taskid": task.taskid}, lambda _: typer.echo(f"Задача {task.taskid} завершена.")
     )
 
 
@@ -86,8 +87,8 @@ async def task_status(task_id: str, json_output: JsonOption = False) -> CommandR
     async with create_client() as nas:
         status = await nas.files.copy_status(task_id)
     state = "завершена" if status.finished else "выполняется"
-    return {**status.as_data(), "taskid": task_id}, lambda _: typer.echo(
-        f"Задача {task_id} {state}."
+    return CommandResult(
+        {**status.as_data(), "taskid": task_id}, lambda _: typer.echo(f"Задача {task_id} {state}.")
     )
 
 
@@ -110,7 +111,7 @@ async def rename(
     confirm_action(message, is_confirmed, json_output)
     async with connection.create_client() as nas:
         result = await nas.files.rename(source, name)
-    return result, lambda _: typer.echo(f"Новое имя: {name}")
+    return CommandResult(result, lambda _: typer.echo(f"Новое имя: {name}"))
 
 
 @operations_app.command("search")
@@ -124,4 +125,4 @@ async def search(
     """Найти файлы и каталоги по маске имени в папке и её подкаталогах."""
     async with create_client() as nas:
         matches = await search_files(nas.files, folder, pattern, limit)
-    return matches, lambda _: typer.echo("\n".join(matches) or "Совпадений нет.")
+    return CommandResult(matches, lambda _: typer.echo("\n".join(matches) or "Совпадений нет."))

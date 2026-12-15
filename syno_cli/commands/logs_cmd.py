@@ -36,4 +36,4 @@ async def logs_list(
     _ = json_output
     async with create_client() as nas:
         logs = await nas.logs.list_logs(level=level, limit=lines, keyword=keyword)
-        return logs, render_system_logs
+        return CommandResult(logs, render_system_logs)

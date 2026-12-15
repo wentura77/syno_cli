@@ -41,7 +41,7 @@ async def cmd_doctor(
     report = await diagnose_connection(
         profile=diagnostic_profile(), ca_cert=selected_ca(), network=selected_network()
     )
-    return report, _render_diagnostics
+    return CommandResult(report, _render_diagnostics)
 
 
 def register_system_commands(app: typer.Typer) -> None:
@@ -72,8 +72,9 @@ def register_system_commands(app: typer.Typer) -> None:
         async with create_client() as nas:
             info = await nas.core.get_system_info()
             util = await nas.core.get_utilization()
-            return {"info": info, "utilization": util}, lambda d: render_system_status(
-                d["info"], d["utilization"]
+            return CommandResult(
+                {"info": info, "utilization": util},
+                lambda d: render_system_status(d["info"], d["utilization"]),
             )
 
     @app.command("storage")
@@ -92,4 +93,4 @@ def register_system_commands(app: typer.Typer) -> None:
         _ = json_output
         async with create_client() as nas:
             data = await nas.core.get_storage_info()
-            return data, render_storage_disks
+            return CommandResult(data, render_storage_disks)

@@ -56,6 +56,7 @@ def preview(connection: SelectedConnection, message: str, **fields: str | bool) 
         "insecure": connection.is_insecure,
         **fields,
     }
-    return payload, lambda _: typer.echo(
-        f"Предварительный просмотр\n{message}\nИзменения не выполнены."
+    return CommandResult(
+        payload,
+        lambda _: typer.echo(f"Предварительный просмотр\n{message}\nИзменения не выполнены."),
     )

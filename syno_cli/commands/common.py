@@ -3,8 +3,10 @@
 import asyncio
 import json
 import sys
+from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from functools import wraps
-from typing import Any, Callable, Coroutine, Optional, ParamSpec, TypeAlias, TypeVar
+from typing import ParamSpec, TypeVar
 
 import httpx
 import typer
@@ -30,15 +32,26 @@ from syno_cli.exceptions import (
 console = Console(stderr=False)
 error_console = Console(stderr=True)
 
-T = TypeVar("T")
-RenderCallback: TypeAlias = Optional[Callable[[Any], None]]
-CommandResult: TypeAlias = tuple[Any, RenderCallback]
+_Params = ParamSpec("_Params")
+_Data = TypeVar("_Data")
+
+
+class CommandResult:
+    """Связывает данные команды с совместимой функцией вывода до выбора формата."""
+
+    def __init__(self, data: _Data, render: Callable[[_Data], None]) -> None:
+        # Замыкание сохраняет общий тип данных и обработчика при разных результатах команды.
+        self._emit: Callable[[bool], None] = lambda is_json: emit_output(data, is_json, render)
+
+    def emit(self, json_output: bool) -> None:
+        """Выводит результат в выбранном формате. Ошибки вывода передаются декоратору."""
+        self._emit(json_output)
 
 
 def emit_output(
-    data: Any,
+    data: _Data,
     json_output: bool,
-    render_func: RenderCallback = None,
+    render_func: Callable[[_Data], None] | None = None,
 ) -> None:
     """Осуществляет централизованный вывод результата работы команды.
 
@@ -137,10 +150,10 @@ def _handle_cli_exception(exc: Exception, json_output: bool) -> int:
 
 
 def cli_command(
-    spinner_message: Optional[str] = None,
+    spinner_message: str | None = None,
 ) -> Callable[
-    [Callable[..., Coroutine[Any, Any, CommandResult]]],
-    Callable[..., None],
+    [Callable[_Params, Awaitable[CommandResult]]],
+    Callable[_Params, None],
 ]:
     """Декоратор консольных команд для запуска корутин и централизованной обработки ошибок.
 
@@ -152,19 +165,21 @@ def cli_command(
     """
 
     def decorator(
-        func: Callable[..., Coroutine[Any, Any, CommandResult]],
-    ) -> Callable[..., None]:
+        func: Callable[_Params, Awaitable[CommandResult]],
+    ) -> Callable[_Params, None]:
         @wraps(func)
-        def wrapper(*args: Any, **kwargs: Any) -> None:
+        def wrapper(*args: _Params.args, **kwargs: _Params.kwargs) -> None:
             json_output = prepare_output(kwargs)
 
             async def _executor() -> None:
-                if spinner_message and not json_output:
-                    with console.status(f"[bold cyan]{spinner_message}[/bold cyan]"):
-                        result, render_func = await func(*args, **kwargs)
-                else:
-                    result, render_func = await func(*args, **kwargs)
-                emit_output(result, json_output=json_output, render_func=render_func)
+                spinner = (
+                    console.status(f"[bold cyan]{spinner_message}[/bold cyan]")
+                    if spinner_message and not json_output
+                    else nullcontext()
+                )
+                with spinner:
+                    result = await func(*args, **kwargs)
+                result.emit(json_output)
 
             try:
                 asyncio.run(_executor())
@@ -174,9 +189,6 @@ def cli_command(
         return wrapper
 
     return decorator
-
-
-_Params = ParamSpec("_Params")
 
 
 def local_command(func: Callable[_Params, None]) -> Callable[_Params, None]:

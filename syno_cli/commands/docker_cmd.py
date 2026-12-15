@@ -45,7 +45,7 @@ async def docker_ps(
     _ = json_output
     async with create_client() as nas:
         containers = await nas.docker.list_containers()
-        return containers, render_docker_containers
+        return CommandResult(containers, render_docker_containers)
 
 
 @docker_app.command("stats")
@@ -70,7 +70,7 @@ async def docker_stats(
     _ = json_output
     async with create_client() as nas:
         stats = await nas.docker.get_container_stats(name)
-        return stats, render_docker_stats
+        return CommandResult(stats, render_docker_stats)
 
 
 @docker_app.command("logs")
@@ -97,7 +97,7 @@ async def docker_logs(
     _ = json_output
     async with create_client() as nas:
         logs = await nas.docker.get_container_logs(name=name, tail=lines)
-        return logs, render_docker_logs
+        return CommandResult(logs, render_docker_logs)
 
 
 @docker_app.command("images")
@@ -116,12 +116,12 @@ async def docker_images(
     _ = json_output
     async with create_client() as nas:
         images = await nas.docker.list_images()
-        return images, render_docker_images
+        return CommandResult(images, render_docker_images)
 
 
 def _preview(plan: Plan) -> CommandResult:
-    return {"dry_run": True, **plan.model_dump(mode="json")}, lambda _: render_preview(
-        plan, console
+    return CommandResult(
+        {"dry_run": True, **plan.model_dump(mode="json")}, lambda _: render_preview(plan, console)
     )
 
 
@@ -138,8 +138,11 @@ async def docker_pull(
         return _preview(reference)
     async with create_client() as nas:
         result = await nas.docker.pull_image(reference.repository, reference.tag)
-    return result, lambda _: console.print(
-        f"Запрошена загрузка образа {reference.repository}:{reference.tag}", markup=False
+    return CommandResult(
+        result,
+        lambda _: console.print(
+            f"Запрошена загрузка образа {reference.repository}:{reference.tag}", markup=False
+        ),
     )
 
 
@@ -167,7 +170,9 @@ async def docker_run(
         return _preview(plan)
     async with create_client() as nas:
         result = await nas.docker.deploy_container(plan)
-    return deployment_result(result), lambda _: console.print(f"Запрошен запуск контейнера {name}")
+    return CommandResult(
+        deployment_result(result), lambda _: console.print(f"Запрошен запуск контейнера {name}")
+    )
 
 
 @docker_app.command("start")
@@ -188,7 +193,7 @@ async def docker_start(
     _ = json_output
     async with create_client() as nas:
         result = await nas.docker.start_container(name)
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(f"[bold green]✓ Контейнер '{name}' запущен[/bold green]"),
         )
@@ -212,7 +217,7 @@ async def docker_stop(
     _ = json_output
     async with create_client() as nas:
         result = await nas.docker.stop_container(name)
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(f"[bold yellow]✓ Контейнер '{name}' остановлен[/bold yellow]"),
         )
@@ -236,7 +241,7 @@ async def docker_restart(
     _ = json_output
     async with create_client() as nas:
         result = await nas.docker.restart_container(name)
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(f"[bold green]✓ Контейнер '{name}' перезапущен[/bold green]"),
         )
@@ -287,7 +292,7 @@ async def docker_inspect(
     _ = json_output
     async with create_client() as nas:
         data = inspection_output(await nas.docker.inspection(name))
-        return data, render_docker_inspect
+        return CommandResult(data, render_docker_inspect)
 
 
 compose_app = typer.Typer(help="Управление мультиконтейнерными проектами Docker Compose.")
@@ -310,7 +315,7 @@ async def compose_list(
     _ = json_output
     async with create_client() as nas:
         projects = await nas.docker.list_projects()
-        return projects, render_docker_projects
+        return CommandResult(projects, render_docker_projects)
 
 
 @compose_app.command("validate")
@@ -322,8 +327,11 @@ async def compose_validate(
 ) -> CommandResult:
     """Проверить структуру YAML и .env локально и показать список сервисов."""
     summary = validate_compose(read_compose(file_path), read_environment(env_file))
-    return summary, lambda _: console.print(
-        f"Структура проверена. Сервисы: {', '.join(summary.services)}", markup=False
+    return CommandResult(
+        summary,
+        lambda _: console.print(
+            f"Структура проверена. Сервисы: {', '.join(summary.services)}", markup=False
+        ),
     )
 
 
@@ -343,7 +351,9 @@ async def compose_up(
         return _preview(plan)
     async with create_client() as nas:
         result = await nas.docker.deploy_project(plan)
-    return deployment_result(result), lambda _: console.print(f"Запрошен запуск проекта {name}")
+    return CommandResult(
+        deployment_result(result), lambda _: console.print(f"Запрошен запуск проекта {name}")
+    )
 
 
 @compose_app.command("down")
@@ -364,7 +374,7 @@ async def compose_down(
     _ = json_output
     async with create_client() as nas:
         result = await nas.docker.stop_project(name)
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(
                 f"[bold yellow]✓ Проект Compose '{name}' остановлен[/bold yellow]"
@@ -390,7 +400,7 @@ async def compose_restart(
     _ = json_output
     async with create_client() as nas:
         result = await nas.docker.restart_project(name)
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(
                 f"[bold green]✓ Проект Compose '{name}' перезапущен[/bold green]"
@@ -420,4 +430,4 @@ async def compose_logs(
     _ = json_output
     async with create_client() as nas:
         logs = await nas.docker.get_project_logs(name=name, tail=lines)
-        return logs, render_docker_logs
+        return CommandResult(logs, render_docker_logs)

@@ -79,7 +79,9 @@ async def create_link(
         link.model_dump(include={"id", "url", "has_password", "date_expired"}, exclude_unset=True)
         for link in result.links
     ]
-    return {"links": links}, lambda _: typer.echo("\n".join(link.url for link in result.links))
+    return CommandResult(
+        {"links": links}, lambda _: typer.echo("\n".join(link.url for link in result.links))
+    )
 
 
 @share_app.command("list")
@@ -94,7 +96,7 @@ async def list_links(
         links = await nas.files.sharing_links(offset, limit)
     rows = [link.as_data() for link in links]
     lines = [f"{link.id}  {link.path}  {link.date_expired or ''}" for link in links]
-    return rows, lambda _: typer.echo("\n".join(lines) or "Ссылок нет.")
+    return CommandResult(rows, lambda _: typer.echo("\n".join(lines) or "Ссылок нет."))
 
 
 @share_app.command("revoke")
@@ -114,4 +116,4 @@ async def revoke(
     confirm_action(message, is_confirmed, json_output)
     async with connection.create_client() as nas:
         await nas.files.revoke_link(target)
-    return {"revoked": target}, lambda _: typer.echo(f"Ссылка {target} отозвана.")
+    return CommandResult({"revoked": target}, lambda _: typer.echo(f"Ссылка {target} отозвана."))

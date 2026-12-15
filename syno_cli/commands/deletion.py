@@ -47,4 +47,4 @@ async def run_deletion(
     confirm_action(message, is_confirmed, is_json, "Подтвердить удаление?")
     async with connection.create_client() as nas:
         result = await execute_deletion(nas, deletion)
-    return result, lambda _: typer.echo(f"Удалено: {deletion.target}")
+    return CommandResult(result, lambda _: typer.echo(f"Удалено: {deletion.target}"))

@@ -37,7 +37,7 @@ async def vm_list(
     _ = json_output
     async with create_client() as nas:
         guests = await nas.vmm.list_guests()
-        return guests, render_vmm_guests
+        return CommandResult(guests, render_vmm_guests)
 
 
 @vm_app.command("images")
@@ -56,7 +56,7 @@ async def vm_images(
     _ = json_output
     async with create_client() as nas:
         images = await nas.vmm.list_images()
-        return images, render_vmm_images
+        return CommandResult(images, render_vmm_images)
 
 
 @vm_app.command("image-import")
@@ -90,7 +90,7 @@ async def vm_image_import(
             image_type=image_type,
             storage_names=storage,
         )
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(
                 f"[bold green]✓ Образ '{name}' успешно зарегистрирован в VMM[/bold green]"
@@ -104,7 +104,7 @@ async def vm_resources(json_output: JsonOption = False) -> CommandResult:
     """Показать хосты, хранилища и сети VMM с идентификаторами для vm create."""
     async with create_client() as nas:
         resources = await nas.vmm.resources()
-    return resources, lambda _: render_resources(resources, console)
+    return CommandResult(resources, lambda _: render_resources(resources, console))
 
 
 def _invalid_guest(error: ValidationError) -> ConfigurationError:
@@ -188,13 +188,17 @@ async def vm_create(
     except ValidationError as error:
         raise _invalid_guest(error) from None
     if is_dry_run:
-        return {"dry_run": True, "spec": spec.model_dump()}, lambda _: render_guest(spec, console)
+        return CommandResult(
+            {"dry_run": True, "spec": spec.model_dump()}, lambda _: render_guest(spec, console)
+        )
     async with create_client() as nas:
         if is_check:
             plan = await nas.vmm.plan_guest(spec)
-            return plan, lambda _: render_guest(spec, console, plan)
+            return CommandResult(plan, lambda _: render_guest(spec, console, plan))
         result = await nas.vmm.provision_guest(spec)
-    return result, lambda _: console.print(f"Запрошено создание ВМ {name}", markup=False)
+    return CommandResult(
+        result, lambda _: console.print(f"Запрошено создание ВМ {name}", markup=False)
+    )
 
 
 @vm_app.command("start")
@@ -215,7 +219,7 @@ async def vm_start(
     _ = json_output
     async with create_client() as nas:
         result = await nas.vmm.guest_power_action(name, "poweron")
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(
                 f"[bold green]✓ Виртуальная машина '{name}' запущена[/bold green]"
@@ -246,7 +250,7 @@ async def vm_stop(
     action = "poweroff" if force else "shutdown"
     async with create_client() as nas:
         result = await nas.vmm.guest_power_action(name, action)
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(
                 f"[bold yellow]✓ Виртуальная машина '{name}' остановлена ({action})[/bold yellow]"
@@ -272,7 +276,7 @@ async def vm_restart(
     _ = json_output
     async with create_client() as nas:
         result = await nas.vmm.guest_power_action(name, "restart")
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(
                 f"[bold green]✓ Виртуальная машина '{name}' перезапущена[/bold green]"
@@ -300,7 +304,7 @@ async def vm_snapshot(
     _ = json_output
     async with create_client() as nas:
         result = await nas.vmm.create_snapshot(name, description=desc)
-        return (
+        return CommandResult(
             result,
             lambda _: console.print(
                 f"[bold green]✓ Снимок для '{name}' успешно создан[/bold green]"
