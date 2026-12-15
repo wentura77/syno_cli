@@ -1,9 +1,11 @@
 """Тесты фолбэка хранилищ учетных данных и CLI-команд управления аутентификацией."""
 
 from pathlib import Path
+from secrets import token_urlsafe
 from unittest.mock import patch
 
 import keyring
+import pytest
 from keyring.errors import KeyringError
 from typer.testing import CliRunner
 
@@ -39,33 +41,47 @@ def test_keyring_fallback_on_headless_environment(tmp_path: Path) -> None:
         assert creds == ("backup_user", "SecurePass2026!")
 
 
-def test_keyring_fallback_on_exception(tmp_path: Path) -> None:
-    """Проверяет фолбэк на локальный файл при возникновении KeyringError."""
-    cred_file = tmp_path / "credentials.enc"
-    save_credentials_to_file("operator", "OpSecret!789", cred_file)
-
+@pytest.mark.parametrize("operation", ["get_keyring", "get_password"])
+def test_keyring_failure_blocks_file(
+    tmp_path: Path,
+    ring: dict[tuple[str, str], str],
+    operation: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Сбой службы не разрешает читать старый пароль из файла или выводить детали ошибки."""
+    secret = token_urlsafe()
+    caplog.set_level("DEBUG")
     with (
-        patch("syno_cli.credential_storage.is_keyring_available", return_value=True),
-        patch(
-            "syno_cli.credential_storage.load_credentials_from_keyring",
-            side_effect=KeyringError("D-Bus service not responding"),
-        ),
+        patch.object(keyring, operation, side_effect=KeyringError(secret)),
+        patch("syno_cli.credential_storage.read_private") as read_file,
     ):
-        creds = get_credentials(backend="auto", file_path=cred_file)
-        assert creds == ("operator", "OpSecret!789")
+        assert get_credentials("auto", tmp_path / "credentials") is None
+        read_file.assert_not_called()
+    assert secret not in caplog.text
 
 
-def test_keyring_fallback_when_empty_record(tmp_path: Path) -> None:
-    """Проверяет фолбэк на файл, если запись в keyring пуста или пароль отсутствует."""
-    cred_file = tmp_path / "credentials.enc"
-    save_credentials_to_file("admin_local", "LocalSecret!123", cred_file)
+@pytest.mark.parametrize(
+    "raw", ["", "invalid", '{"user":"u","password":"p","profile_key":"other"}']
+)
+def test_invalid_keyring_blocks_file(
+    tmp_path: Path, ring: dict[tuple[str, str], str], raw: str
+) -> None:
+    """Повреждённая или чужая запись не разрешает подмену пароля локальной копией."""
+    path = tmp_path / "credentials"
+    save_credentials_to_file("previous", token_urlsafe(), path)
+    ring[KEYRING_AUTH_SERVICE, KEYRING_AUTH_ACCOUNT] = raw
+    assert get_credentials("auto", path) is None
+    assert get_credentials("file", path) is not None
 
-    with (
-        patch("syno_cli.credential_storage.is_keyring_available", return_value=True),
-        patch("syno_cli.credential_storage.load_credentials_from_keyring", return_value=None),
-    ):
-        creds = get_credentials(backend="auto", file_path=cred_file)
-        assert creds == ("admin_local", "LocalSecret!123")
+
+def test_keyring_fallback_when_absent(tmp_path: Path, ring: dict[tuple[str, str], str]) -> None:
+    """Если запись отсутствует, режим auto по-прежнему использует файл."""
+    path = tmp_path / "credentials"
+    secret = token_urlsafe()
+    save_credentials_to_file("operator", secret, path)
+    assert get_credentials("auto", path) == ("operator", secret)
+    assert get_credentials("keyring", path) is None
+    assert get_credentials("unknown", path) is None
 
 
 # ---------------------------------------------------------------------------

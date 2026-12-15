@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Final, Literal, Optional
 
 from cryptography.fernet import Fernet, InvalidToken
+from keyring.errors import KeyringError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from syno_cli.exceptions import ConfigurationError
@@ -154,12 +155,21 @@ def save_credentials_to_keyring(
     write_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT, payload)
 
 
-def load_credentials_from_keyring(*, profile_key: str | None = None) -> Optional[tuple[str, str]]:
-    """Возвращает реквизиты из keyring указанного профиля или None при недоступности."""
+def _read_keyring(profile_key: str | None) -> tuple[str, str] | None:
+    raw = read_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT)
+    if raw is None:
+        return None
     try:
-        raw = read_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT)
-        return _decode(raw, profile_key) if raw else None
-    except Exception as exc:
+        return _decode(raw, profile_key)
+    except ValidationError:
+        raise ConfigurationError("Не удалось проверить сохранённые учётные данные.") from None
+
+
+def load_credentials_from_keyring(*, profile_key: str | None = None) -> Optional[tuple[str, str]]:
+    """Возвращает реквизиты профиля из keyring или None при отсутствии или ошибке чтения."""
+    try:
+        return _read_keyring(profile_key)
+    except (KeyringError, ConfigurationError) as exc:
         logger.debug("Ошибка чтения учетных данных из keyring (%s)", type(exc).__name__)
         return None
 
@@ -179,6 +189,20 @@ def clear_stored_credentials(file_path: Path, *, should_clear_keyring: bool | No
     change.apply()
 
 
+def _read_credentials(mode: str, path: Path, profile_key: str | None) -> tuple[str, str] | None:
+    if mode == "keyring":
+        return _read_keyring(profile_key)
+    if mode not in {"auto", "file"}:
+        raise ConfigurationError("Неизвестное хранилище учётных данных.")
+    if mode == "auto" and is_keyring_available(is_strict=True):
+        # При ошибке связки файл может содержать пароль от предыдущей учётной записи.
+        credentials = _read_keyring(profile_key)
+        if credentials is not None:
+            return credentials
+    snapshot = _read_file(path, profile_key)
+    return snapshot.credentials if snapshot is not None else None
+
+
 def has_stored_credentials(
     backend: Literal["auto", "file", "keyring"], path: Path, profile_key: str | None
 ) -> bool:
@@ -189,16 +213,7 @@ def has_stored_credentials(
         KeyringError: Системная служба недоступна.
         OSError: Невозможно прочитать файл.
     """
-    if backend == "file" or (backend == "auto" and not is_keyring_available(is_strict=True)):
-        return _read_file(path, profile_key) is not None
-    raw = read_entry(_service(profile_key), KEYRING_AUTH_ACCOUNT)
-    if raw is None:
-        return backend == "auto" and _read_file(path, profile_key) is not None
-    try:
-        _decode(raw, profile_key)
-        return True
-    except ValidationError:
-        raise ConfigurationError("Не удалось проверить сохранённые учётные данные.") from None
+    return _read_credentials(backend, path, profile_key) is not None
 
 
 def get_credentials(
@@ -214,20 +229,8 @@ def get_credentials(
     Returns:
         Optional[tuple[str, str]]: Кортеж `(username, password)` или `None`.
     """
-    mode = backend.strip().lower()
-    if mode == "keyring":
-        return load_credentials_from_keyring(profile_key=profile_key)
-    if mode == "file":
-        return load_credentials_from_file(file_path, profile_key=profile_key)
-
-    if is_keyring_available():
-        try:
-            creds = load_credentials_from_keyring(profile_key=profile_key)
-            if creds and creds[1]:
-                return creds
-        except Exception as exc:
-            logger.debug(
-                "Сбой keyring в режиме auto, переключение на файл (%s)", type(exc).__name__
-            )
-
-    return load_credentials_from_file(file_path, profile_key=profile_key)
+    try:
+        return _read_credentials(backend.strip().lower(), file_path, profile_key)
+    except (OSError, KeyringError, ConfigurationError) as exc:
+        logger.debug("Не удалось загрузить учётные данные (%s)", type(exc).__name__)
+        return None
