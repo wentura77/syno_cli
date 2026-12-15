@@ -83,6 +83,11 @@ def profile_use(
 @local_command
 def profile_remove(
     name: str = typer.Argument(..., help="Имя удаляемого профиля"),
+    has_legacy_address: bool = typer.Option(
+        False,
+        "--legacy-address",
+        help="Удалить только старый профиль с неоднозначным числовым адресом",
+    ),
     is_confirmed: bool = typer.Option(False, "--yes", "-y", help="Пропустить подтверждение"),
     json_output: JsonOption = False,
 ) -> None:
@@ -93,11 +98,11 @@ def profile_remove(
     store = ProfileStore()
     expected = None
     if not is_confirmed:
-        expected = store.snapshot(name)
+        expected = store.removal_snapshot(name, has_legacy_address=has_legacy_address)
         target = expected.profile
         if not typer.confirm(
             f"Удалить профиль {name} ({target.host}:{target.port}), пароль и сессию?"
         ):
             return
-    store.remove(name, expected=expected)
+    store.remove(name, expected=expected, has_legacy_address=has_legacy_address)
     emit_output({"removed": name}, json_output, lambda _: console.print(f"Профиль {name} удалён."))

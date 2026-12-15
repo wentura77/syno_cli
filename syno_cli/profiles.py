@@ -1,16 +1,22 @@
 """Локальное хранилище профилей NAS и выбор настроек подключения."""
 
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Generic, TypeVar
 
 from pydantic import ValidationError
 
 from syno_cli import config
 from syno_cli.config import ProfileSettings, SynoSettings
 from syno_cli.exceptions import ConfigurationError
-from syno_cli.models.profile import DEFAULT_PROFILE, ConnectionProfile, profile_name
+from syno_cli.models.profile import (
+    DEFAULT_PROFILE,
+    ConnectionProfile,
+    LegacyNumericProfile,
+    profile_name,
+)
 from syno_cli.private_files import (
     FileVersion,
     locked_version,
@@ -21,14 +27,16 @@ from syno_cli.private_files import (
 )
 from syno_cli.profile_access import clear_access
 
+_RemovalProfile = ConnectionProfile | LegacyNumericProfile
+_Profile = TypeVar("_Profile", bound=_RemovalProfile, covariant=True)
 _MAX_CONFIG_BYTES: Final = 16_384
 
 
 @dataclass(frozen=True, slots=True)
-class ProfileSnapshot:
+class ProfileSnapshot(Generic[_Profile]):
     """Проверенные настройки NAS и версия файла на момент чтения."""
 
-    profile: ConnectionProfile
+    profile: _Profile
     version: FileVersion
 
 
@@ -69,6 +77,8 @@ class ProfileStore:
 
     def add(self, profile: ConnectionProfile) -> None:
         """Создаёт профиль без перезаписи. Дубликат вызывает ConfigurationError."""
+        if not isinstance(profile, ConnectionProfile):
+            raise ConfigurationError("Для добавления нужен профиль подключения.")
         content = profile.model_dump_json(indent=2) + "\n"
         if len(content.encode("utf-8")) > _MAX_CONFIG_BYTES:
             raise ConfigurationError("Превышен допустимый размер файла профиля.")
@@ -78,7 +88,19 @@ class ProfileStore:
         except FileExistsError:
             raise ConfigurationError("Профиль с таким именем уже существует.") from None
 
-    def snapshot(self, name: str) -> ProfileSnapshot:
+    def snapshot(self, name: str) -> ProfileSnapshot[ConnectionProfile]:
+        """Читает профиль подключения или вызывает ConfigurationError при неверных данных."""
+        return self._snapshot(name, ConnectionProfile.model_validate_json)
+
+    def removal_snapshot(
+        self, name: str, *, has_legacy_address: bool
+    ) -> ProfileSnapshot[_RemovalProfile]:
+        """Проверяет профиль для удаления. Несовпадение формата вызывает ConfigurationError."""
+        if has_legacy_address:
+            return self._snapshot(name, LegacyNumericProfile.model_validate_json)
+        return self.snapshot(name)
+
+    def _snapshot(self, name: str, parse: Callable[[bytes], _Profile]) -> ProfileSnapshot[_Profile]:
         """Читает профиль и версию одного файла для последующего подтверждения.
 
         Raises:
@@ -87,7 +109,7 @@ class ProfileStore:
         """
         try:
             record = read_private(self._path(name), _MAX_CONFIG_BYTES)
-            result = ConnectionProfile.model_validate_json(record.content)
+            result = parse(record.content)
         except FileNotFoundError:
             raise ConfigurationError(
                 "Профиль не найден. Проверьте syno_cli profile list."
@@ -136,10 +158,11 @@ class ProfileStore:
         """Строит изолированные настройки по имени или вызывает ConfigurationError."""
         return self._settings_for(self.load(name))
 
-    def _settings_for(self, profile: ConnectionProfile) -> ProfileSettings:
+    def _settings_for(self, profile: _RemovalProfile) -> ProfileSettings:
         key = profile.storage_key
         return ProfileSettings(
-            host=profile.host,
+            # Для очистки нужен только исходный ключ. Подключение без адреса запрещено.
+            host=profile.host if isinstance(profile, ConnectionProfile) else "",
             port=profile.port,
             ca_cert=profile.ca_cert,
             session_backend=profile.backend,
@@ -148,7 +171,13 @@ class ProfileStore:
             session_file=self.cache / f"session-{key}.enc",
         )
 
-    def remove(self, name: str, *, expected: ProfileSnapshot | None = None) -> None:
+    def remove(
+        self,
+        name: str,
+        *,
+        expected: ProfileSnapshot[_RemovalProfile] | None = None,
+        has_legacy_address: bool = False,
+    ) -> None:
         """Удаляет профиль и его секреты при совпадении с подтверждённым снимком.
 
         Raises:
@@ -158,7 +187,7 @@ class ProfileStore:
         """
         if name == DEFAULT_PROFILE:
             raise ConfigurationError("Настройки default нельзя удалить как именованный профиль.")
-        target = self.snapshot(name)
+        target = self.removal_snapshot(name, has_legacy_address=has_legacy_address)
         if expected is not None and target != expected:
             raise ConfigurationError(
                 "Профиль изменился после запроса подтверждения. Повторите команду."

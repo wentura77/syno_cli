@@ -42,6 +42,10 @@ def parse_host(value: str) -> str:
     return _parse_dns_or_ipv4(host)
 
 
+class _AmbiguousAddress(ValueError):
+    """Числовая запись, которую старая версия принимала как DNS-имя."""
+
+
 def _parse_dns_or_ipv4(host: str) -> str:
     """Отделяет DNS-имена от числовых адресов после преобразования IDNA."""
     name = host.encode("idna").decode("ascii")
@@ -56,13 +60,13 @@ def _parse_dns_or_ipv4(host: str) -> str:
         # Проверяем исходное значение, чтобы IDNA не превратил похожие символы в адрес.
         return str(IPv4Address(host))
     except ValueError:
-        raise ValueError(
+        raise _AmbiguousAddress(
             "Укажите IPv4 в виде четырёх десятичных чисел без ведущих нулей."
         ) from None
 
 
-class ConnectionProfile(BaseModel):
-    """Публичные настройки NAS без пароля, OTP, SID и путей к секретам."""
+class _ProfileFields(BaseModel):
+    """Общие поля профиля. Порядок сериализации определяет ключ хранилища."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
     name: str
@@ -78,14 +82,6 @@ class ConnectionProfile(BaseModel):
             raise ConfigurationError("Имя default зарезервировано для настроек config.env.")
         return value
 
-    @field_validator("host")
-    @classmethod
-    def _host(cls, value: str) -> str:
-        host = parse_host(value)
-        if not host:
-            raise ValueError("Укажите адрес NAS.")
-        return host
-
     @field_validator("ca_cert")
     @classmethod
     def _absolute_ca(cls, value: Path | None) -> Path | None:
@@ -97,3 +93,30 @@ class ConnectionProfile(BaseModel):
     def storage_key(self) -> str:
         """Возвращает ключ для изоляции секретов по имени и параметрам подключения."""
         return sha256(self.model_dump_json().encode("utf-8")).hexdigest()
+
+
+class ConnectionProfile(_ProfileFields):
+    """Публичные настройки подключения к NAS без пароля, OTP и SID."""
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, value: str) -> str:
+        host = parse_host(value)
+        if not host:
+            raise ValueError("Укажите адрес NAS.")
+        return host
+
+
+class LegacyNumericProfile(_ProfileFields):
+    """Старый профиль только для локального удаления по исходному ключу."""
+
+    @field_validator("host")
+    @classmethod
+    def _legacy_host(cls, value: str) -> str:
+        # Старый CLI сохранял ASCII после IDNA и удаления краевых пробелов.
+        if value.isascii() and value == value.strip():
+            try:
+                parse_host(value)
+            except _AmbiguousAddress:
+                return value
+        raise ValueError("Ожидался старый неоднозначный числовой адрес.")
