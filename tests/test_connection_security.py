@@ -90,6 +90,32 @@ def test_tls_default_and_explicit_opt_out(caplog: pytest.LogCaptureFixture) -> N
     assert verified.check_hostname
 
 
+@pytest.mark.parametrize("is_insecure", [False, True])
+def test_tls_ignores_key_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, is_insecure: bool
+) -> None:
+    """Контекст DSM не создаёт журнал ключей и не меняет окружение других клиентов."""
+    log = tmp_path / "tls.keys"
+    monkeypatch.setenv("SSLKEYLOGFILE", str(log))
+    context = create_ssl_context(is_secure=True, ca_cert=None, is_insecure=is_insecure)
+    assert context.keylog_filename is None
+    assert not log.exists()
+    assert os.environ["SSLKEYLOGFILE"] == str(log)
+    assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+
+
+def test_tls_preserves_platform_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Клиент сохраняет системные CA и флаги проверки цепочки из текущей версии Python."""
+    monkeypatch.delenv("SSLKEYLOGFILE", raising=False)
+    default = ssl.create_default_context()
+    context = create_ssl_context(is_secure=True, ca_cert=None, is_insecure=False)
+    assert context.verify_flags == default.verify_flags
+    assert context.options & default.options == default.options
+    assert set(context.get_ca_certs(binary_form=True)) == set(
+        default.get_ca_certs(binary_form=True)
+    )
+
+
 def test_invalid_ca_and_tls_conflict(tmp_path: Path) -> None:
     """Некорректный PEM и противоречивые настройки не ослабляют защиту."""
     pem = tmp_path / "invalid.pem"
