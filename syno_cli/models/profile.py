@@ -2,7 +2,7 @@
 
 import re
 from hashlib import sha256
-from ipaddress import IPv6Address
+from ipaddress import IPv4Address, IPv6Address
 from pathlib import Path
 from typing import Final, Literal
 
@@ -12,6 +12,7 @@ from syno_cli.constants import DEFAULT_HTTPS_PORT
 from syno_cli.exceptions import ConfigurationError
 
 DEFAULT_PROFILE: Final = "default"
+_NUMERIC_LABEL = re.compile(r"(?:[0-9]+|0[xX][0-9a-fA-F]+)")
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 
 
@@ -38,10 +39,26 @@ def parse_host(value: str) -> str:
             return f"[{IPv6Address(address)}]"
         except ValueError:
             raise ValueError("Укажите IPv6 без схемы, порта или зоны.") from None
+    return _parse_dns_or_ipv4(host)
+
+
+def _parse_dns_or_ipv4(host: str) -> str:
+    """Отделяет DNS-имена от числовых адресов после преобразования IDNA."""
     name = host.encode("idna").decode("ascii")
     if not re.fullmatch(r"[a-zA-Z0-9._-]+", name) or not name.strip("."):
         raise ValueError("Укажите только DNS-имя или IP-адрес NAS.")
-    return name
+
+    # Системный резолвер может трактовать 127.1 как 127.0.0.1, а 010 как восьмеричное 8.
+    labels = name.removesuffix(".").split(".")
+    if not all(_NUMERIC_LABEL.fullmatch(label) for label in labels):
+        return name
+    try:
+        # Проверяем исходное значение, чтобы IDNA не превратил похожие символы в адрес.
+        return str(IPv4Address(host))
+    except ValueError:
+        raise ValueError(
+            "Укажите IPv4 в виде четырёх десятичных чисел без ведущих нулей."
+        ) from None
 
 
 class ConnectionProfile(BaseModel):
