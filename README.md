@@ -6,7 +6,7 @@
 
 ---
 
-[Безопасность и сообщение об уязвимостях](SECURITY.md)
+[Безопасность и сообщение об уязвимостях](SECURITY.md) · [Подготовка к обновлению до 0.17.0](docs/release-notes-0.17.0.md)
 
 ## Основные возможности
 
@@ -63,103 +63,195 @@
 
 ## Структура проекта
 
+Команды CLI зарегистрированы в [commands/main.py](syno_cli/commands/main.py). Публичные классы и функции SDK собраны в [syno_cli/__init__.py](syno_cli/__init__.py). Для работы с несколькими подсистемами DSM через одно подключение используйте [SynoDSM](syno_cli/facade.py).
+
+```text
+.
+├── .github/workflows/ci.yml          # Тесты, аудит зависимостей и проверка сборок
+├── .commitlintrc.yaml                # Правила для сообщений коммитов
+├── .env.example                      # Пример настроек подключения
+├── .gitignore                        # Исключения Git
+├── .pre-commit-config.yaml           # Проверки перед коммитом
+├── CHANGELOG.md                      # История изменений
+├── README.md                         # Установка, команды CLI и примеры SDK
+├── SECURITY.md                       # Защита доступа и сообщения об уязвимостях
+├── create_system_storage_tests.sh     # Перезаписывает tests/test_system_and_storage.py
+├── poetry.lock                       # Зафиксированные версии зависимостей
+├── pyproject.toml                    # Версия, зависимости, точка входа и настройки проверок
+├── docs/
+│   ├── architecture-audit.md         # Архитектурный аудит перед 0.16.0
+│   └── release-notes-0.17.0.md       # Проект заметок к выпуску и порядок обновления
+├── syno_cli/                         # Код SDK, CLI и прикладная логика
+│   ├── client/                       # HTTP-транспорт, сессии и клиенты DSM
+│   ├── commands/                     # Аргументы CLI, подтверждения и вызовы SDK
+│   ├── models/                       # Типы данных и правила проверки
+│   └── views/                        # Подготовка данных и вывод в терминал
+└── tests/                            # Автономные тесты и проверка дистрибутивов
+```
+
+<details>
+<summary>Модули пакета syno_cli</summary>
+
 ```text
 syno_cli/
-├── pyproject.toml                  # Конфигурация Poetry, pytest, mypy, ruff, interrogate
-├── README.md                       # Документация проекта и справочник команд
-├── syno_cli/
-│   ├── __init__.py                 # Публичный экспорт SDK (SynoDSM, клиенты, исключения)
-│   ├── __main__.py                 # Запуск python -m syno_cli
-│   ├── _version.py                 # Версия CLI и SDK
-│   ├── config.py                   # Конфигурация подключения (Pydantic Settings, platformdirs)
-│   ├── file_tree.py                # Поиск и передача деревьев каталогов
-│   ├── file_verification.py        # Обратное чтение и сверка SHA-256
-│   ├── profiles.py                 # Хранение и выбор профилей NAS
-│   ├── diagnostics.py              # Проверка HTTPS и карты API без входа в DSM
-│   ├── health.py                   # Правила оценки состояния системы и хранилища
-│   ├── monitoring.py               # Параллельный опрос профилей NAS
-│   ├── deletion.py                 # Выполнение удаления и проверка результата DSM
-│   ├── vm_planning.py              # Выбор ресурсов кластера VMM
-│   ├── deployment.py               # Подготовка контейнеров, образов и окружения
-│   ├── deployment_files.py         # Чтение локальных YAML и .env
-│   ├── compose.py                  # Проверка структуры Compose и подготовка проекта
-│   ├── profile_access.py           # Управление паролем и сессией профиля
-│   ├── private_files.py            # Закрытые файлы и атомарная замена
-│   ├── constants.py                # Протокольные константы DSM, таймауты, размеры буферов, ExitCode
-│   ├── keyring_access.py           # Чтение и проверка изменений системной связки ключей
-│   ├── credential_storage.py       # Безопасное хранение логина/пароля (Fernet / Keyring)
-│   ├── session_storage.py          # Зашифрованное хранение сессии (sid, api_map) с привязкой к хосту
-│   ├── exceptions.py               # Иерархия исключений (DsmApiError, DsmAuthError и др.)
-│   ├── facade.py                   # Высокоуровневый асинхронный фасад SDK (SynoDSM)
-│   ├── models/                     # Модели Pydantic для ответов DSM
-│   │   ├── base.py                 # Проверка записей и преобразование в словари SDK
-│   │   ├── core.py                 # Статус NAS, загрузка ресурсов и накопители
-│   │   ├── deletion.py             # Цели удаления и защита корневых каталогов
-│   │   ├── deployment.py           # Планы запуска Docker и Compose
-│   │   ├── docker.py               # Контейнеры, образы и проекты Compose
-│   │   ├── downloads.py            # Задачи, скорости и результаты пакетных операций
-│   │   ├── file_paths.py           # Проверка путей и имён File Station
-│   │   ├── integrity.py            # Проверка размера и контрольной суммы
-│   │   ├── files.py                # Каталоги, файлы, ссылки и статус копирования
-│   │   ├── health.py               # Пороги и структура отчёта
-│   │   ├── logs.py                 # События Log Center
-│   │   ├── network.py              # Таймауты и лимит повторов чтения
-│   │   ├── profile.py              # Контракт именованного подключения
-│   │   └── vmm.py                  # Виртуальные машины, образы и ресурсы кластера
-│   ├── client/
-│   │   ├── __init__.py
-│   │   ├── base.py                 # Публичный интерфейс BaseSynoClient
-│   │   ├── auth.py                 # Вход, выход и проверка SID
-│   │   ├── discovery.py            # Карта API, проверка путей CGI и выбор версий
-│   │   ├── protocol.py             # Типы запросов и разбор ответов DSM
-│   │   ├── retry.py                # Повторы GET при временных ошибках сети и HTTP
-│   │   ├── session.py              # Кэш сессии и повторный вход
-│   │   ├── streaming.py            # Потоковое скачивание и проверка целостности
-│   │   ├── download_target.py      # Временный файл и проверка локальных изменений
-│   │   ├── tls.py                  # Проверка сертификатов HTTPS
-│   │   ├── transport.py            # HTTPX, таймауты, GET, POST и multipart
-│   │   ├── core.py                 # Системный мониторинг, накопители и управление питанием
-│   │   ├── docker.py               # Управление контейнерами, образами и проектами Docker Compose
-│   │   ├── download_station.py     # Управление задачами закачки в Download Station
-│   │   ├── file_station.py         # Файловые операции и потоковая передача в File Station
-│   │   ├── logs.py                 # Чтение и фильтрация журналов событий DSM (Log Center)
-│   │   ├── vmm_payload.py          # Формирование запросов создания ВМ
-│   │   └── vmm.py                  # Управление виртуальными машинами, сетями и образами VMM
-│   ├── commands/
-│   │   ├── __init__.py
-│   │   ├── main.py                 # Корневая точка входа Typer CLI
-│   │   ├── common.py               # Единый декоратор @cli_command, CommandResult и диспетчер ошибок
-│   │   ├── output.py               # Форматы text, JSON, JSON Lines и режим диалогов
-│   │   ├── inputs.py               # Ввод адреса NAS и учётных данных
-│   │   ├── completion.py           # Автодополнение удаленных путей NAS по клавише Tab
-│   │   ├── connection.py           # Выбор профиля и фиксация параметров подключения
-│   │   ├── deletion.py             # Просмотр и подтверждение удаления
-│   │   ├── profile_cmd.py          # Управление профилями NAS
-│   │   ├── auth_cmd.py             # Команды управления учетными данными (syno auth)
-│   │   ├── system_cmd.py           # Диагностика подключения и мониторинг (doctor, status, storage)
-│   │   ├── health_cmd.py           # Команда health и коды завершения
-│   │   ├── logs_cmd.py             # Команды просмотра системных журналов (syno logs)
-│   │   ├── docker_cmd.py           # Команды управления контейнерами и Compose (syno docker)
-│   │   ├── vm_cmd.py               # Команды управления виртуализацией (syno vm)
-│   │   ├── confirmation.py         # Общий диалог подтверждения и предварительный просмотр
-│   │   ├── file_ops.py             # Копирование, перемещение, переименование и поиск
-│   │   ├── sharing.py              # Управление публичными ссылками
-│   │   ├── files_cmd.py            # Команды работы с файлами и папками (syno files)
-│   │   └── download_cmd.py         # Команды управления загрузками (syno download)
-│   └── views/
-│       ├── __init__.py
-│       ├── formatters.py           # Форматирование байтов, скоростей, аптайма и статусов
-│       ├── health.py               # Таблица проверок по профилям
-│       ├── vmm.py                  # Таблицы ресурсов и размещения ВМ
-│       ├── deployment.py           # Предпросмотр запуска Docker и Compose
-│       └── tables.py               # Генераторы консольных таблиц и панелей Rich
-└── tests/
+├── __init__.py                          # Публичный экспорт SDK (SynoDSM, клиенты, исключения)
+├── __main__.py                          # Запуск python -m syno_cli
+├── _version.py                          # Версия CLI и SDK
+├── compose.py                           # Проверка структуры Compose и подготовка проекта
+├── config.py                            # Конфигурация подключения (Pydantic Settings, platformdirs)
+├── config_file.py                       # Создание config.env без учётных данных
+├── constants.py                         # Протокольные константы DSM, таймауты, размеры буферов, ExitCode
+├── credential_storage.py                # Хранение паролей в файле или keyring
+├── deletion.py                          # Выполнение удаления и проверка результата DSM
+├── deployment.py                        # Подготовка контейнеров, образов и окружения
+├── deployment_files.py                  # Чтение локальных YAML и .env
+├── diagnostics.py                       # Проверка HTTPS и карты API без входа в DSM
+├── exceptions.py                        # Иерархия исключений (DsmApiError, DsmAuthError и др.)
+├── facade.py                            # Высокоуровневый асинхронный фасад SDK (SynoDSM)
+├── file_cipher.py                       # Форматы шифрования и разделение ключей пароля и SID
+├── file_tree.py                         # Поиск и передача деревьев каталогов
+├── file_verification.py                 # Обратное чтение и сверка SHA-256
+├── health.py                            # Правила оценки состояния системы и хранилища
+├── keyring_access.py                    # Чтение и проверка изменений системной связки ключей
+├── monitoring.py                        # Параллельный опрос профилей NAS
+├── private_files.py                     # Права доступа, блокировки и атомарная замена файлов
+├── profile_access.py                    # Управление паролем и сессией профиля
+├── profiles.py                          # Хранение и выбор профилей NAS
+├── py.typed                             # Маркер типизированного пакета для анализаторов Python
+├── session_storage.py                   # Хранение SID и карты API в файле или keyring
+├── vm_planning.py                       # Выбор ресурсов кластера VMM
+├── client/
+│   ├── __init__.py
+│   ├── auth.py                          # Вход, выход и проверка SID
+│   ├── base.py                          # Публичный интерфейс BaseSynoClient
+│   ├── core.py                          # Системный мониторинг, накопители и управление питанием
+│   ├── discovery.py                     # Карта API, проверка путей CGI и выбор версий
+│   ├── docker.py                        # Управление контейнерами, образами и проектами Docker Compose
+│   ├── download_station.py              # Управление задачами закачки в Download Station
+│   ├── download_target.py               # Временный файл и проверка локальных изменений
+│   ├── file_station.py                  # Файловые операции и потоковая передача в File Station
+│   ├── logs.py                          # Чтение и фильтрация журналов событий DSM (Log Center)
+│   ├── protocol.py                      # Типы запросов и разбор ответов DSM
+│   ├── retry.py                         # Повторы разрешённых GET-запросов при временных сбоях
+│   ├── session.py                       # Вход, выход и координация параллельных запросов
+│   ├── streaming.py                     # Потоковое скачивание и проверка целостности
+│   ├── tls.py                           # Проверка сертификатов HTTPS
+│   ├── transport.py                     # HTTPX, таймауты, GET, POST и multipart
+│   ├── vmm.py                           # Управление виртуальными машинами, сетями и образами VMM
+│   └── vmm_payload.py                   # Формирование запросов создания ВМ
+├── commands/
+│   ├── __init__.py
+│   ├── auth_cmd.py                      # Настройка подключения и управление учётными данными
+│   ├── common.py                        # Единый декоратор @cli_command, CommandResult и диспетчер ошибок
+│   ├── completion.py                    # Автодополнение удаленных путей NAS по клавише Tab
+│   ├── confirmation.py                  # Общий диалог подтверждения и предварительный просмотр
+│   ├── connection.py                    # Выбор профиля и фиксация параметров подключения
+│   ├── deletion.py                      # Просмотр и подтверждение удаления
+│   ├── docker_cmd.py                    # Управление Docker и Compose
+│   ├── download_cmd.py                  # Управление задачами Download Station
+│   ├── file_ops.py                      # Копирование, перенос, переименование и поиск
+│   ├── files_cmd.py                     # Передача файлов, просмотр каталогов и удаление
+│   ├── health_cmd.py                    # Команда health и коды завершения
+│   ├── inputs.py                        # Ввод адреса NAS и учётных данных
+│   ├── logs_cmd.py                      # Просмотр журналов DSM
+│   ├── main.py                          # Корневая точка входа Typer CLI
+│   ├── output.py                        # Форматы text, JSON, JSON Lines и режим диалогов
+│   ├── profile_cmd.py                   # Управление профилями NAS
+│   ├── sharing.py                       # Управление публичными ссылками
+│   ├── system_cmd.py                    # Диагностика подключения и мониторинг (doctor, status, storage)
+│   └── vm_cmd.py                        # Управление виртуальными машинами
+├── models/
+│   ├── __init__.py
+│   ├── base.py                          # Проверка записей и преобразование в словари SDK
+│   ├── core.py                          # Статус NAS, загрузка ресурсов и накопители
+│   ├── deletion.py                      # Цели удаления и защита корневых каталогов
+│   ├── deployment.py                    # Планы запуска Docker и Compose
+│   ├── docker.py                        # Контейнеры, образы и проекты Compose
+│   ├── downloads.py                     # Задачи, скорости и результаты пакетных операций
+│   ├── file_paths.py                    # Проверка путей и имён File Station
+│   ├── files.py                         # Каталоги, файлы, ссылки и статус копирования
+│   ├── health.py                        # Пороги и структура отчёта
+│   ├── integrity.py                     # Проверка размера и контрольной суммы
+│   ├── logs.py                          # События Log Center
+│   ├── network.py                       # Таймауты и лимит повторов чтения
+│   ├── profile.py                       # Контракт именованного подключения
+│   ├── session.py                       # Проверка SID и привязки сессии к подключению
+│   └── vmm.py                           # Виртуальные машины, образы и ресурсы кластера
+└── views/
     ├── __init__.py
-    ├── test_auth_and_core.py       # Тесты аутентификации, перелогина и системного статуса
-    ├── test_security.py            # Тесты шифрования сессии и учетных данных
-    └── test_subsystems.py          # Модульные тесты Docker, Compose, VMM, Download Station и Logs
-
+    ├── deployment.py                    # Предпросмотр запуска Docker и Compose
+    ├── downloads.py                     # Выбор полей Download Station и маскировка ссылок
+    ├── formatters.py                    # Форматирование байтов, скоростей, аптайма и статусов
+    ├── health.py                        # Таблица проверок по профилям
+    ├── inspection.py                    # Отображение параметров контейнера Docker
+    ├── tables.py                        # Генераторы консольных таблиц и панелей Rich
+    └── vmm.py                           # Таблицы ресурсов и размещения ВМ
 ```
+
+</details>
+
+<details>
+<summary>Тесты и вспомогательные файлы</summary>
+
+```text
+tests/
+├── __init__.py
+├── check_distribution.py                # Проверка установленного CLI и SDK вне репозитория
+├── conftest.py                          # Изоляция профилей и подмена keyring в памяти
+├── dsm.py                               # Тестовые настройки NAS и разбор запросов HTTPX
+├── test_access_lifecycle.py             # Смена реквизитов и отказы хранилищ
+├── test_auth_2fa_and_keyring.py         # Двухфакторная аутентификация и keyring
+├── test_auth_and_core.py                # Вход, обновление SID и системный статус
+├── test_auth_storage_and_cli.py         # Выбор хранилища и команды auth
+├── test_cli_automation.py               # Автоматизация CLI и ввод из stdin
+├── test_cli_runner.py                   # JSON и коды завершения команд
+├── test_cli_subcommands.py              # Подкоманды и обработка ошибок
+├── test_cli_transfers.py                # Передача файлов через CLI
+├── test_client_fallbacks.py             # Резервные API и потоковые ответы
+├── test_client_session.py               # Параллельные запросы и завершение сессии
+├── test_client_transport.py             # Сериализация и повторная отправка запросов
+├── test_command_result.py               # Возврат результатов из асинхронных команд
+├── test_completion.py                   # Автодополнение путей NAS
+├── test_connection_security.py          # TLS и защита реквизитов
+├── test_connection_snapshot.py          # Изоляция настроек и закрытие транспорта
+├── test_deletion.py                     # Защита операций удаления
+├── test_deployment.py                   # Подготовка Docker и Compose
+├── test_diagnostics.py                  # Диагностика подключения без входа
+├── test_distribution.py                 # Проверка CLI в окружении CI
+├── test_download_privacy.py             # Защита ссылок Download Station
+├── test_download_station_lifecycle.py   # Пакетные операции и частичные отказы
+├── test_download_station_multipart.py   # Отправка torrent-файлов и выбор API
+├── test_facade.py                       # Интерфейс SynoDSM и сессии
+├── test_file_cipher.py                  # Совместимость форматов и ошибки ключа
+├── test_file_operations.py              # Команды File Station и конфликты путей
+├── test_file_station_advanced.py        # Фоновые задачи и публичные ссылки
+├── test_file_station_streaming.py       # Потоковая передача и проверка имён
+├── test_health.py                       # Состояние NAS и коды команды health
+├── test_host_parsing.py                 # Проверка адресов NAS
+├── test_initial_config.py               # Первичная запись config.env
+├── test_legacy_profile_removal.py       # Удаление профилей со старым адресом
+├── test_network_retries.py              # Повторы GET и таймауты
+├── test_profile_files.py                # Конкурентные изменения файлов профилей
+├── test_profile_storage.py              # Изоляция кэша и паролей профилей
+├── test_profiles.py                     # Выбор и настройка профилей
+├── test_response_models.py              # Контракты ответов DSM и ошибок CLI
+├── test_secret_permissions.py           # Права доступа к паролю и SID на POSIX
+├── test_security.py                     # Шифрование и привязка к компьютеру
+├── test_session_contract.py             # Общие правила для хранилищ сессий
+├── test_session_files.py                # Повреждение и замена файлов кэша
+├── test_session_keyring.py              # Конфликты при сохранении SID в keyring
+├── test_storage_backends.py             # Отказы хранилищ и защита данных в логах
+├── test_stream_integrity.py             # Целостность скачивания и отмена
+├── test_subsystems.py                   # Docker, VMM и Download Station
+├── test_system_and_storage.py           # Системные показатели, диски и RAID
+├── test_version.py                      # Версия CLI и SDK
+├── test_views_and_tables.py             # Форматирование и таблицы Rich
+├── test_vm_planning.py                  # Предварительная проверка размещения ВМ
+├── test_vmm_compatibility.py            # Версии API виртуализации
+└── test_vmm_docker_edge_cases.py        # Ошибки VMM и Docker
+```
+
+</details>
 
 ---
 
