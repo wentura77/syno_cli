@@ -399,8 +399,8 @@ def test_render_docker_inspect_nested_dsm_structure() -> None:
     assert "02:42:ac:11:00:02" in out
     assert "3128:3128/tcp" in out
     assert "/Backup/Squid/home.conf -> /etc/squid/conf.d/home.conf" in out
-    assert "TZ=UTC" in out
-    assert "APP_ENV=prod" in out
+    assert "TZ=***" in out
+    assert "APP_ENV=***" in out
 
 
 def test_render_docker_inspect_fallback_details_only() -> None:
@@ -443,4 +443,21 @@ def test_render_docker_inspect_fallback_details_only() -> None:
     assert "02:11:22:33:44:55" in out
     assert "6379:6379/tcp" in out
     assert "/volume1/docker/redis/data -> /data" in out
-    assert "REDIS_PORT=6379" in out
+    assert "REDIS_PORT=***" in out
+
+
+def test_inspect_literal_markup_and_flat_memory() -> None:
+    """Выводит теги Rich буквально и учитывает лимит памяти плоского ответа."""
+    out = _capture_render(
+        render_docker_inspect,
+        {
+            "name": "[red]web[/red]",
+            "memory_limit": "1048576",
+            "details": {
+                "State": {"Status": "[/red]"},
+                "NetworkSettings": {"Networks": {"unused": None}},
+            },
+        },
+    )
+    assert "[red]web[/red]" in out and "1.00 MB" in out
+    assert "unused" not in out

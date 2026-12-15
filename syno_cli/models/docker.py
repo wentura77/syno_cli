@@ -75,6 +75,10 @@ class ContainerProfile(DsmModel):
     image: str | None = None
     memory_limit: Count | None = None
     cmd: str | list[str] | None = Field(default=None, repr=False)
+    cpu_priority: int | str | None = None
+    enabled: bool | int | None = None
+    is_auto_start: bool | int | None = None
+    network_mode: str | None = None
     port_bindings: list[ApiData] = Field(default_factory=list)
     volume_bindings: list[ApiData] = Field(default_factory=list)
     env_variables: list[ApiData] = Field(default_factory=list, repr=False)
@@ -83,6 +87,8 @@ class ContainerProfile(DsmModel):
 class NetworkSettings(DsmModel):
     """Сети и привязки портов Docker Engine."""
 
+    ip_address: str | None = Field(default=None, alias="IPAddress")
+    mac_address: str | None = Field(default=None, alias="MacAddress")
     networks: dict[str, ApiData | None] = Field(default_factory=dict, alias="Networks")
     ports: dict[str, list[ApiData] | None] = Field(default_factory=dict, alias="Ports")
 
@@ -105,6 +111,9 @@ class HostConfig(DsmModel):
 class ContainerDetails(DsmModel):
     """Состояние и конфигурация Docker Engine."""
 
+    name: str | None = Field(default=None, alias="Name")
+    status: str | None = None
+    exe_cmd: str | list[str] | None = Field(default=None, repr=False)
     config: DockerConfig = Field(default_factory=DockerConfig, alias="Config", repr=False)
     state: ApiData = Field(default_factory=dict, alias="State")
     host_config: HostConfig = Field(default_factory=HostConfig, alias="HostConfig")

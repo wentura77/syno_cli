@@ -1,6 +1,6 @@
 [project]
 name = "syno-cli"
-version = "0.15.7"
+version = "0.15.8"
 description = "Комплексная CLI-утилита для управления Synology NAS через официальный DSM Web API"
 authors = [{name = "Vitalii Kovrigin", email = "wentura77@gmail.com"}]
 readme = "README.md"
@@ -73,8 +73,11 @@ target-version = "py311"
 exclude = [".venv", "build", "dist", ".git", "__pycache__"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "S"]
+select = ["E", "F", "I", "W", "S", "C901"]
 ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
 
 [tool.ruff.lint.extend-per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]  # pytest assertions and simulated credentials

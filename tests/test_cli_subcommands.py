@@ -2,14 +2,17 @@
 
 import json
 from pathlib import Path
+from secrets import token_urlsafe
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from pydantic import BaseModel
 from typer.testing import CliRunner
 
 from syno_cli import prepare_container
 from syno_cli.commands.main import app
 from syno_cli.constants import ExitCode
+from syno_cli.models.docker import ContainerInspection
 
 runner = CliRunner()
 
@@ -372,12 +375,14 @@ def test_cli_docker_inspect_json() -> None:
 
     with patch("syno_cli.commands.connection.SynoDSM") as mock_dsm:
         instance = mock_dsm.return_value.__aenter__.return_value
-        instance.docker.inspect_container = AsyncMock(return_value=mock_inspect_data)
+        instance.docker.inspection = AsyncMock(
+            return_value=ContainerInspection.model_validate(mock_inspect_data)
+        )
 
         result = runner.invoke(app, ["docker", "inspect", "my-container", "--json"])
 
         assert result.exit_code == ExitCode.SUCCESS
-        instance.docker.inspect_container.assert_awaited_once_with("my-container")
+        instance.docker.inspection.assert_awaited_once_with("my-container")
 
         payload = json.loads(result.stdout)
         assert payload["profile"]["name"] == "my-container"
@@ -385,3 +390,29 @@ def test_cli_docker_inspect_json() -> None:
         assert (
             payload["details"]["NetworkSettings"]["Networks"]["bridge"]["IPAddress"] == "172.17.0.3"
         )
+
+
+@pytest.mark.parametrize("options", [[], ["--output", "json"], ["--output", "jsonl"]])
+def test_inspect_hides_environment(options: list[str]) -> None:
+    """Скрывает оба источника ENV в CLI, сохраняя исходные данные SDK."""
+    secret = token_urlsafe()
+    info = ContainerInspection.read(
+        {
+            "extensions": [{"Env": [f"EXTRA={secret}"]}],
+            "profile": {"env_variables": [{"key": "APP_KEY", "value": secret}]},
+            "details": {"Config": {"Env": [f"OTHER={secret}=", secret]}},
+        }
+    )
+    original = info.as_data()
+    with patch("syno_cli.commands.connection.SynoDSM") as client:
+        client.return_value.__aenter__.return_value.docker.inspection = AsyncMock(return_value=info)
+        result = runner.invoke(app, [*options, "docker", "inspect", "web"])
+    assert result.exit_code == ExitCode.SUCCESS
+    assert secret not in result.output
+    assert info.as_data() == original
+    if options:
+        data = json.loads(result.stdout)
+        assert data["profile"]["env_variables"] == [{"key": "APP_KEY", "value": "***"}]
+        assert data["details"]["Config"]["Env"] == ["OTHER=***", "***"]
+    else:
+        assert "APP_KEY=***" in result.stdout

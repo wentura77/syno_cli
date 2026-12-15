@@ -16,6 +16,7 @@ from syno_cli.deployment import parse_image, prepare_container
 from syno_cli.deployment_files import read_compose, read_environment
 from syno_cli.models.deletion import Deletion
 from syno_cli.views.deployment import Plan, deployment_result, render_preview
+from syno_cli.views.inspection import inspection_output
 from syno_cli.views.tables import (
     render_docker_containers,
     render_docker_images,
@@ -285,7 +286,7 @@ async def docker_inspect(
     """Отобразить детальные параметры конфигурации контейнера (эквивалент docker inspect)."""
     _ = json_output
     async with create_client() as nas:
-        data = await nas.docker.inspect_container(name)
+        data = inspection_output(await nas.docker.inspection(name))
         return data, render_docker_inspect
 
 

@@ -1,11 +1,11 @@
 """Тесты для специализированных подсистем: Docker, VMM, Download Station."""
 
 from pathlib import Path
-from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from pydantic import JsonValue
 
 from syno_cli.client.base import BaseSynoClient
 from syno_cli.client.docker import SynoDockerClient
@@ -15,14 +15,67 @@ from syno_cli.client.vmm import SynoVmmClient
 from tests.dsm import mock_settings
 
 
+def _success(**data: JsonValue) -> httpx.Response:
+    """Упаковывает тестовые данные в успешный ответ DSM."""
+    return httpx.Response(200, json={"success": True, "data": data})
+
+
+def _container_response(api: str, method: str, form: dict[str, str]) -> httpx.Response:
+    """Имитирует операции над образами, контейнерами и статистикой."""
+    if api == "SYNO.Docker.Image" and method in ("pull_start", "pull"):
+        return _success(task_id="pull_1")
+    if api == "SYNO.Docker.Image" and method == "list":
+        return _success(images=[{"repository": "nginx", "tag": "latest"}])
+    if api == "SYNO.Docker.Container.Resource" and method == "get":
+        return _success(
+            resources=[
+                {
+                    "name": "web",
+                    "cpu": 12.5,
+                    "memory": 104857600,
+                    "network_rx_bytes": 1024,
+                    "network_tx_bytes": 2048,
+                }
+            ]
+        )
+    if api != "SYNO.Docker.Container":
+        return _success()
+    if method in ("create", "start", "stop", "restart", "pause", "unpause"):
+        return _success(name="web")
+    if method == "delete":
+        if form.get("name", "").startswith('"') and form.get("force") in ("true", "false"):
+            return _success()
+        return httpx.Response(200, json={"success": False, "error": {"code": 114}})
+    return _success()
+
+
+def _project_response(api: str, method: str, form: dict[str, str]) -> httpx.Response:
+    """Имитирует журнал Docker и операции Compose."""
+    if api == "SYNO.Docker.Container.Log" and method == "get":
+        if form.get("sort_dir") != '"DESC"':
+            return httpx.Response(200, json={"success": False, "error": {"code": 117}})
+        return _success(
+            logs=[
+                {"text": "Log line 2", "stream": "stdout"},
+                {"text": "Log line 1", "stream": "stderr"},
+            ]
+        )
+    if api == "SYNO.Docker.Project" and method == "list":
+        return _success(
+            projects=[{"name": "stack1", "status": "running", "services": ["app", "db"]}]
+        )
+    if api == "SYNO.Docker.Project" and method == "get_log":
+        return _success(logs=[{"log": "compose log line", "stream": "stdout"}])
+    return _success()
+
+
 @pytest.mark.asyncio
 async def test_docker_and_vmm_operations(tmp_path: Path) -> None:
     """Проверяет базовые и расширенные операции Docker и VMM."""
     cfg = mock_settings(tmp_path / ".session.json")
-    recorded_calls: list[dict[str, Any]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        form: dict[str, Any] = {}
+        form: dict[str, str]
         if request.method == "POST":
             form = {k: v[0] for k, v in parse_qs(request.content.decode("utf-8")).items()}
         else:
@@ -30,100 +83,14 @@ async def test_docker_and_vmm_operations(tmp_path: Path) -> None:
 
         api = form.get("api") or request.url.params.get("api", "")
         method = form.get("method") or request.url.params.get("method", "")
-        recorded_calls.append({"api": api, "method": method, "form": form})
 
         if api == "SYNO.API.Auth":
             return httpx.Response(200, json={"success": True, "data": {"sid": "test_sid"}})
 
-        # Docker: Image
-        if api == "SYNO.Docker.Image" and method in ("pull_start", "pull"):
-            return httpx.Response(200, json={"success": True, "data": {"task_id": "pull_1"}})
-        if api == "SYNO.Docker.Image" and method == "list":
-            return httpx.Response(
-                200,
-                json={
-                    "success": True,
-                    "data": {"images": [{"repository": "nginx", "tag": "latest"}]},
-                },
-            )
-
-        # Docker: Container
-        if api == "SYNO.Docker.Container" and method in (
-            "create",
-            "start",
-            "stop",
-            "restart",
-            "pause",
-            "unpause",
-        ):
-            return httpx.Response(200, json={"success": True, "data": {"name": "web"}})
-        if api == "SYNO.Docker.Container" and method == "delete":
-            name_param = form.get("name", "")
-            force_param = form.get("force", "")
-            if name_param.startswith('"') and force_param in ("true", "false"):
-                return httpx.Response(200, json={"success": True, "data": {}})
-            return httpx.Response(200, json={"success": False, "error": {"code": 114}})
-
-        # Docker: Resource (stats)
-        if api == "SYNO.Docker.Container.Resource" and method == "get":
-            return httpx.Response(
-                200,
-                json={
-                    "success": True,
-                    "data": {
-                        "resources": [
-                            {
-                                "name": "web",
-                                "cpu": 12.5,
-                                "memory": 104857600,
-                                "network_rx_bytes": 1024,
-                                "network_tx_bytes": 2048,
-                            }
-                        ]
-                    },
-                },
-            )
-
-        # Docker: Logs
-        if api == "SYNO.Docker.Container.Log" and method == "get":
-            if form.get("sort_dir") == '"DESC"':
-                return httpx.Response(
-                    200,
-                    json={
-                        "success": True,
-                        "data": {
-                            "logs": [
-                                {"text": "Log line 2", "stream": "stdout"},
-                                {"text": "Log line 1", "stream": "stderr"},
-                            ]
-                        },
-                    },
-                )
-            return httpx.Response(200, json={"success": False, "error": {"code": 117}})
-
-        # Docker: Compose Projects
-        if api == "SYNO.Docker.Project" and method == "list":
-            return httpx.Response(
-                200,
-                json={
-                    "success": True,
-                    "data": {
-                        "projects": [
-                            {"name": "stack1", "status": "running", "services": ["app", "db"]}
-                        ]
-                    },
-                },
-            )
-        if api == "SYNO.Docker.Project" and method in ("build", "clean", "restart"):
-            return httpx.Response(200, json={"success": True, "data": {}})
-        if api == "SYNO.Docker.Project" and method == "get_log":
-            return httpx.Response(
-                200,
-                json={
-                    "success": True,
-                    "data": {"logs": [{"log": "compose log line", "stream": "stdout"}]},
-                },
-            )
+        if api in ("SYNO.Docker.Image", "SYNO.Docker.Container", "SYNO.Docker.Container.Resource"):
+            return _container_response(api, method, form)
+        if api in ("SYNO.Docker.Container.Log", "SYNO.Docker.Project"):
+            return _project_response(api, method, form)
 
         # VMM: Image & Guest
         if api == "SYNO.Virtualization.API.Guest.Image" and method in ("create", "import"):
