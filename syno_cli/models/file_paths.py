@@ -36,15 +36,38 @@ def remote_path(value: str, *, allow_root: bool = True) -> str:
     return "/" + "/".join(parts)
 
 
+def _comparison_paths(source: str, folder: str) -> tuple[PurePosixPath, PurePosixPath]:
+    origin = PurePosixPath(source.casefold())
+    target = PurePosixPath(folder.casefold())
+    has_source_volume = bool(_VOLUME.fullmatch(origin.parts[1]))
+    has_target_volume = bool(_VOLUME.fullmatch(target.parts[1]))
+    # Виртуальный путь не сообщает номер тома. Два явно указанных тома различимы.
+    if has_source_volume and not has_target_volume:
+        origin = PurePosixPath("/", *origin.parts[2:])
+    if has_target_volume and not has_source_volume:
+        target = PurePosixPath("/", *target.parts[2:])
+    return origin, target
+
+
 def transfer_paths(source: str, destination: str, *, is_move: bool) -> tuple[str, str]:
-    """Возвращает источник и каталог назначения. Вложение в себя вызывает ConfigurationError."""
+    """Возвращает источник и папку. Пересечение исходного и итогового путей вызывает ConfigurationError."""
     path = remote_path(source, allow_root=not is_move)
     folder = remote_path(destination)
-    origin = PurePosixPath(path.casefold())
-    target = PurePosixPath(folder.casefold())
-    if target == origin.parent or origin == target or origin in target.parents:
-        raise ConfigurationError("Укажите другой каталог вне исходного объекта.")
+    origin, target = _comparison_paths(path, folder)
+    # DSM дописывает имя источника к папке. Итоговый путь может совпасть с его предком.
+    result = target / origin.name
+    if origin == result or origin in result.parents or result in origin.parents:
+        raise ConfigurationError("Исходный и итоговый пути пересекаются. Выберите другую папку.")
     return path, folder
+
+
+def rename_target(path: str, new_name: str) -> tuple[str, str]:
+    """Возвращает путь и новое имя. Корень, неверное или прежнее имя вызывают ConfigurationError."""
+    source = remote_path(path, allow_root=False)
+    name = file_name(new_name)
+    if PurePosixPath(source).name == name:
+        raise ConfigurationError("Новое имя совпадает с текущим.")
+    return source, name
 
 
 def sharing_id(value: str) -> str:

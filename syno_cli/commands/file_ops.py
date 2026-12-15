@@ -18,7 +18,7 @@ from syno_cli.commands.confirmation import (
 from syno_cli.commands.connection import create_client, select_connection
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.file_tree import search_files
-from syno_cli.models.file_paths import file_name, remote_path, transfer_paths
+from syno_cli.models.file_paths import rename_target, transfer_paths
 
 operations_app = typer.Typer()
 Remote = Annotated[str, typer.Argument(autocompletion=complete_remote_path)]
@@ -102,8 +102,7 @@ async def rename(
     json_output: JsonOption = False,
 ) -> CommandResult:
     """Переименовать файл или папку на месте. Укажите новое имя без пути."""
-    source = remote_path(path, allow_root=False)
-    name = file_name(new_name)
+    source, name = rename_target(path, new_name)
     connection = select_connection()
     message = describe(connection, f"Переименование {source} → {name}")
     if is_dry_run:

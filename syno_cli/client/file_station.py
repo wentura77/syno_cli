@@ -19,7 +19,7 @@ from syno_cli.constants import (
 from syno_cli.exceptions import ConfigurationError, CopyTimeoutError, DsmApiError
 from syno_cli.models.base import ApiData
 from syno_cli.models.deletion import deletion_path
-from syno_cli.models.file_paths import file_name, local_name, sharing_id, transfer_paths
+from syno_cli.models.file_paths import local_name, rename_target, sharing_id, transfer_paths
 from syno_cli.models.file_paths import remote_path as checked_path
 from syno_cli.models.files import (
     CopyStatus,
@@ -185,11 +185,12 @@ class SynoFileStationClient:
 
     async def rename(self, path: str, new_name: str) -> ApiData:
         """Переименовывает объект на месте. Ошибки пути вызывают ConfigurationError, DSM — DsmApiError."""
+        source, name = rename_target(path, new_name)
         return await self.base.request(
             "SYNO.FileStation.Rename",
             "rename",
             version=2,
-            params={"path": [checked_path(path, allow_root=False)], "name": [file_name(new_name)]},
+            params={"path": [source], "name": [name]},
             http_method="POST",
         )
 

@@ -393,3 +393,42 @@ def test_search_depth_limit(station: Station) -> None:
     with patch("syno_cli.file_tree._MAX_DEPTH", 0):
         result = runner.invoke(app, ["files", "search", "/docs", "*.pdf", "-j"])
     assert result.exit_code == ExitCode.VALIDATION_ERROR and len(station.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["cp", "/volume1/docs/a", "/docs/A/child", "--overwrite"],
+        ["mv", "/docs/a", "/volume1/docs", "--overwrite"],
+        ["mv", "/volumeUSB1/usbshare/A", "/usbshare/a"],
+        ["cp", "/docs/a/nested/a", "/docs", "--overwrite"],
+        ["rename", "/docs/a", "a"],
+    ],
+)
+@pytest.mark.parametrize("flags", [["--dry-run"], ["--yes"]])
+def test_conflicting_targets_are_offline(
+    station: Station, args: list[str], flags: list[str]
+) -> None:
+    """Конфликт путей блокирует даже подтверждённую операцию до открытия клиента."""
+    with patch("syno_cli.commands.connection.SynoDSM") as factory:
+        result = runner.invoke(app, ["files", *args, *flags, "--json"])
+    assert result.exit_code == ExitCode.VALIDATION_ERROR, result.output
+    factory.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("source", "folder"),
+    [
+        ("/volume1/Docs/A", "/volume2/Docs"),
+        ("/volume1/Docs/A", "/docs/Archive"),
+        ("/docs/a", "/volume1/docs/ab"),
+    ],
+)
+def test_safe_transfer_preserves_paths(station: Station, source: str, folder: str) -> None:
+    """Сравнение путей сохраняет исходные имена и номера томов в запросе DSM."""
+    station.queue({"taskid": "copy-id"})
+    result = runner.invoke(app, ["files", "cp", source, folder, "--no-wait", "--json"])
+    assert result.exit_code == 0, result.output
+    params = request_params(station.requests[0])
+    assert json.loads(params["path"]) == [source]
+    assert params["dest_folder_path"] == folder

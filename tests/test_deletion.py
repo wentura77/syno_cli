@@ -259,3 +259,20 @@ def test_interactive_yes() -> None:
     assert result.exit_code == 0 and "Удалено" in result.stdout, result.output
     assert "Подтвердить удаление?" in result.stderr
     nas.docker.delete_container.assert_awaited_once_with("web", force=False)
+
+
+async def test_sdk_refuses_conflicting_changes(network: AsyncMock) -> None:
+    """SDK отклоняет операции с корнем, перенос в себя и совпадающее имя без входа."""
+    async with SynoDSM(user="operator", password=token_urlsafe()) as nas:
+        with pytest.raises(ConfigurationError):
+            await nas.files.copy_or_move("/docs/a", "/volume1/docs/a/b", remove_src=True)
+        with pytest.raises(ConfigurationError):
+            await nas.files.start_copy_move("/volume1/docs/a", "/docs", overwrite=True)
+        with pytest.raises(ConfigurationError):
+            await nas.files.rename("/docs/a", "a")
+        for root in ("/docs", "/volume1/docs", "/volumeUSB2/usbshare"):
+            with pytest.raises(ConfigurationError):
+                await nas.files.rename(root, "new")
+            with pytest.raises(ConfigurationError):
+                await nas.files.start_copy_move(root, "/archive", remove_src=True)
+    network.assert_not_called()
