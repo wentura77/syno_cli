@@ -2,11 +2,47 @@
 
 import os
 import stat
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from syno_cli.constants import SECURE_FILE_PERMISSIONS
 from syno_cli.exceptions import ConfigurationError
+
+if sys.platform != "win32":
+    import fcntl
+
+
+@dataclass(frozen=True, slots=True)
+class FileVersion:
+    """Идентификатор файла и признаки изменения его содержимого."""
+
+    device: int
+    inode: int
+    size: int
+    modified_ns: int
+
+
+@dataclass(frozen=True, slots=True)
+class PrivateFile:
+    """Байты файла и версия того же открытого дескриптора."""
+
+    content: bytes = field(repr=False)
+    version: FileVersion
+
+
+def _version(info: os.stat_result) -> FileVersion:
+    if not stat.S_ISREG(info.st_mode):
+        raise ConfigurationError("Проверьте тип файла локального хранилища.")
+    return FileVersion(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _require_version(info: os.stat_result, expected: FileVersion) -> None:
+    if _version(info) != expected:
+        raise ConfigurationError("Файл локального хранилища изменился. Повторите операцию.")
 
 
 def private_opener(path: str, flags: int) -> int:
@@ -14,34 +50,96 @@ def private_opener(path: str, flags: int) -> int:
     return os.open(path, flags, SECURE_FILE_PERMISSIONS)
 
 
-def replace_private(path: Path, content: str) -> None:
-    """Заменяет файл UTF-8 по указанному пути, сохраняя прежнюю версию при ошибке записи.
+def _read_opener(path: str, flags: int) -> int:
+    # Между lstat и открытием вместо файла может появиться ссылка или именованный канал.
+    if sys.platform != "win32":
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    return os.open(path, flags)
+
+
+def read_private(path: Path, limit: int) -> PrivateFile:
+    """Возвращает до limit байт и версию обычного файла без перехода по ссылке.
 
     Raises:
-        OSError: Невозможно создать каталог, записать или заменить файл.
+        ConfigurationError: Неверный тип, превышение лимита или смена файла.
+        OSError: Невозможно получить доступ к файлу.
     """
+    expected = _version(path.lstat())
+    if expected.size > limit:
+        raise ConfigurationError("Превышен размер файла локального хранилища.")
+    with open(path, "rb", opener=_read_opener) as stream:
+        _require_version(os.fstat(stream.fileno()), expected)
+        data = stream.read(limit + 1)
+        _require_version(os.fstat(stream.fileno()), expected)
+    if len(data) > limit or len(data) != expected.size:
+        raise ConfigurationError("Изменился размер файла локального хранилища.")
+    _require_version(path.lstat(), expected)
+    return PrivateFile(data, expected)
+
+
+@contextmanager
+def _staged_file(path: Path, content: str) -> Iterator[Path]:
     path.parent.mkdir(parents=True, exist_ok=True)
     stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
             stream.write(content)
-        temporary.replace(path)
+        yield temporary
     finally:
         temporary.unlink(missing_ok=True)
 
 
-def read_private(path: Path, limit: int) -> bytes:
-    """Читает до limit байт из обычного файла. Нарушение формата вызывает ConfigurationError.
+def replace_private(path: Path, content: str) -> None:
+    """Атомарно заменяет файл UTF-8 по указанному пути. При сбое передаёт OSError."""
+    with _staged_file(path, content) as temporary:
+        temporary.replace(path)
+
+
+@contextmanager
+def _locked_version(path: Path, expected: FileVersion) -> Iterator[None]:
+    """Блокирует короткую фазу записи между клиентами SDK без ожидания занятого файла."""
+    if sys.platform == "win32":
+        # Windows запрещает замену открытого файла. Система удаляет блокировку при закрытии.
+        lock = path.with_name(path.name + ".lock")
+        with open(lock, "xb", opener=_temporary_opener):
+            _require_version(path.lstat(), expected)
+            yield
+    else:
+        with open(path, "rb", opener=_read_opener) as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _require_version(os.fstat(stream.fileno()), expected)
+            _require_version(path.lstat(), expected)
+            yield
+
+
+if sys.platform == "win32":
+
+    def _temporary_opener(path: str, flags: int) -> int:
+        return private_opener(path, flags | os.O_TEMPORARY)
+
+
+def write_version(path: Path, content: str, expected: FileVersion | None) -> FileVersion:
+    """Публикует UTF-8 и возвращает версию. При expected=None разрешено только создание.
 
     Raises:
-        OSError: Невозможно получить доступ к файлу.
+        ConfigurationError: Содержимое или тип файла изменились.
+        OSError: Файл занят, уже появился или недоступен для записи.
     """
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-        raise ConfigurationError("Проверьте тип и размер файла локального хранилища.")
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ConfigurationError("Превышен размер файла локального хранилища.")
-    return data.strip()
+    with _staged_file(path, content) as temporary:
+        version = _version(temporary.stat())
+        if expected is not None:
+            with _locked_version(path, expected):
+                temporary.replace(path)
+        elif sys.platform == "win32":
+            temporary.rename(path)
+        else:
+            # В отличие от rename на POSIX создание ссылки не затирает занятый путь.
+            path.hardlink_to(temporary)
+        return version
+
+
+def remove_version(path: Path, expected: FileVersion) -> None:
+    """Удаляет только указанную версию. При конфликте вызывает ConfigurationError или OSError."""
+    with _locked_version(path, expected):
+        path.unlink()

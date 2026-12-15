@@ -78,7 +78,7 @@ def load_credentials_from_file(
         Optional[tuple[str, str]]: Кортеж `(username, password)` или `None`.
     """
     try:
-        content = read_private(file_path, _MAX_CREDENTIAL_BYTES)
+        content = read_private(file_path, _MAX_CREDENTIAL_BYTES).content.strip()
         return _decode(get_host_cipher().decrypt(content), profile_key)
     except FileNotFoundError:
         return None
@@ -142,7 +142,7 @@ def has_stored_credentials(
             return False
     try:
         if raw is None:
-            content = read_private(path, _MAX_CREDENTIAL_BYTES)
+            content = read_private(path, _MAX_CREDENTIAL_BYTES).content.strip()
             raw = get_host_cipher().decrypt(content)
         _decode(raw, profile_key)
         return True

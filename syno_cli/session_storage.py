@@ -19,7 +19,7 @@ import platform
 import subprocess
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 import keyring
 from cryptography.fernet import Fernet, InvalidToken
@@ -33,7 +33,7 @@ from syno_cli.constants import (
 )
 from syno_cli.exceptions import ConfigurationError
 from syno_cli.keyring_access import delete_entry, is_keyring_available
-from syno_cli.private_files import read_private, replace_private
+from syno_cli.private_files import FileVersion, read_private, remove_version, write_version
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +92,9 @@ def get_machine_fingerprint() -> bytes:
 
     Returns:
         bytes: Байтовая строка уникального отпечатка вида `b"<machine_id>:<username>:<system>"`.
+
+    Raises:
+        ConfigurationError: Не удалось определить пользователя ОС.
     """
     system = platform.system()
     machine_id = ""
@@ -104,7 +107,10 @@ def get_machine_fingerprint() -> bytes:
     if not machine_id:
         machine_id = f"{platform.node()}-{platform.machine()}"
 
-    user = getpass.getuser()
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError, ImportError):
+        raise ConfigurationError("Не удалось определить пользователя ОС для шифрования.") from None
     return f"{machine_id}:{user}:{system}".encode("utf-8")
 
 
@@ -113,6 +119,9 @@ def get_host_cipher() -> Fernet:
 
     Returns:
         Fernet: Инициализированный объект для шифрования и дешифрования.
+
+    Raises:
+        ConfigurationError: Не удалось определить пользователя ОС.
     """
     kdf = PBKDF2HMAC(
         algorithm=hashes.SHA256(),
@@ -148,6 +157,14 @@ class BaseSessionStorage(ABC):
         """Полностью удаляет сохраненные сессионные данные из хранилища."""
 
 
+def _has_session_id(data: object) -> TypeGuard[dict[str, object]]:
+    """Проверяет наличие непустого строкового SID в записи кэша."""
+    if not isinstance(data, dict):
+        return False
+    sid = data.get("sid")
+    return isinstance(sid, str) and bool(sid.strip())
+
+
 class EncryptedFileStorage(BaseSessionStorage):
     """Файловое хранилище сессии с шифрованием Fernet и привязкой к хосту."""
 
@@ -158,84 +175,83 @@ class EncryptedFileStorage(BaseSessionStorage):
             file_path: Путь к файлу хранения сессии.
         """
         self.file_path: Path = file_path
+        self._has_snapshot = False
+        self._version: FileVersion | None = None
 
-    def _decode_content(self, content: str) -> dict[str, Any]:
-        """Расшифровывает содержимое файла сессии и проверяет подпись Fernet.
+    def _read_session(
+        self, cipher: Fernet | None = None
+    ) -> tuple[dict[str, object], FileVersion | None]:
+        """Читает данные и версию вместе. Отсутствие файла отличается от отказа чтения."""
+        try:
+            snapshot = read_private(self.file_path, _MAX_SESSION_BYTES)
+        except FileNotFoundError:
+            return {}, None
 
-        Args:
-            content: Необработанная строка из файла сессии.
+        if cipher is None:
+            cipher = get_host_cipher()
+        try:
+            token = snapshot.content
+            # Fernet допускает лишние байты в Base64. Для изменения файла важна вся запись.
+            if base64.urlsafe_b64encode(base64.urlsafe_b64decode(token)) != token:
+                raise ValueError
+            data: object = json.loads(cipher.decrypt(token))
+            if not _has_session_id(data):
+                raise ValueError
+        except (InvalidToken, ValueError, RecursionError):
+            raise ConfigurationError("Файл кэша не распознан. Проверьте путь к сессии.") from None
+        return data, snapshot.version
 
-        Returns:
-            dict[str, Any]: Распарсенный словарь сессии.
-        """
-        decrypted = get_host_cipher().decrypt(content.encode("utf-8"))
-        parsed = json.loads(decrypted)
-        return dict(parsed) if isinstance(parsed, dict) else {}
+    def _checked_version(self, cipher: Fernet | None = None) -> FileVersion | None:
+        _, current = self._read_session(cipher)
+        if self._has_snapshot and current != self._version:
+            raise ConfigurationError("Кэш сессии уже изменён другим клиентом.")
+        return current
 
     def invalidate(self) -> None:
         """Сбрасывает SID перед сменой пароля. Чужой файл вызывает ConfigurationError, сбой ОС — OSError."""
-        try:
-            content = read_private(self.file_path, _MAX_SESSION_BYTES)
-            data = self._decode_content(content.decode("ascii"))
-            if not isinstance(data.get("sid"), str):
-                raise ValueError
-        except FileNotFoundError:
-            return
-        except (InvalidToken, ValueError):
-            raise ConfigurationError(
-                "Файл кэша не распознан. Проверьте путь к сессии перед сменой пароля."
-            ) from None
-        self.file_path.unlink(missing_ok=True)
+        current = self._checked_version()
+        if current is not None:
+            remove_version(self.file_path, current)
+        self._version = None
+        self._has_snapshot = True
 
     def load(self) -> dict[str, Any]:
-        """Читает и расшифровывает данные сессии с диска.
-
-        Returns:
-            dict[str, Any]: Словарь расшифрованной сессии или пустой словарь.
-        """
-        if not self.file_path.exists():
-            return {}
-
+        """Возвращает сессию или пустой словарь при сбое, сохраняя исходный файл."""
         try:
-            content = self.file_path.read_text(encoding="utf-8").strip()
-            if not content:
-                return {}
-            if content.startswith("{"):
-                logger.warning("Незашифрованный кэш сессии пропущен.")
-                return {}
-            return self._decode_content(content)
-        except InvalidToken:
-            logger.warning("Не удалось расшифровать сессию (файл перенесен с другого ПК).")
-            self.clear()
-            return {}
-        except Exception as exc:
-            logger.debug("Ошибка чтения файла сессии (%s)", type(exc).__name__)
-            self.clear()
+            data, self._version = self._read_session()
+            self._has_snapshot = True
+            return data
+        except (OSError, ConfigurationError) as exc:
+            # Разовый отказ чтения не даёт права менять файл после восстановления доступа.
+            self._has_snapshot = True
+            self._version = None
+            logger.warning("Не удалось прочитать кэш сессии (%s)", type(exc).__name__)
             return {}
 
     def save(self, session_data: dict[str, Any]) -> None:
-        """Шифрует данные сессии ключом текущей машины и записывает в файл с правами 0600.
-
-        Args:
-            session_data: Словарь с данными сессии (`sid`, `api_map`).
-        """
-        if not session_data:
+        """Записывает сессию с правами 0600. При отказе сохраняет прежний файл и сообщает о сбое."""
+        if not _has_session_id(session_data):
             return
         try:
+            raw_json = json.dumps(session_data, separators=(",", ":"), ensure_ascii=False)
             cipher = get_host_cipher()
-            raw_json = json.dumps(session_data, indent=2)
-            encrypted = cipher.encrypt(raw_json.encode("utf-8")).decode("utf-8")
-            replace_private(self.file_path, encrypted)
-        except Exception as exc:
+            encrypted = cipher.encrypt(raw_json.encode("utf-8"))
+            if len(encrypted) > _MAX_SESSION_BYTES:
+                raise ConfigurationError("Превышен размер файла кэша сессии.")
+            self._version = write_version(
+                self.file_path, encrypted.decode("ascii"), self._checked_version(cipher)
+            )
+            self._has_snapshot = True
+        except (OSError, ValueError, TypeError, RecursionError, OverflowError) as exc:
             logger.warning(
                 "Не удалось сохранить зашифрованный файл сессии (%s)", type(exc).__name__
             )
 
     def clear(self) -> None:
-        """Удаляет файл кэша сессии с диска."""
+        """Удаляет распознанную сессию. При отказе записывает предупреждение без данных файла."""
         try:
-            self.file_path.unlink(missing_ok=True)
-        except OSError as exc:
+            self.invalidate()
+        except (OSError, ConfigurationError) as exc:
             logger.warning("Не удалось удалить файл сессии (%s)", type(exc).__name__)
 
 

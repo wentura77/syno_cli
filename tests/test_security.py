@@ -38,7 +38,7 @@ def test_encrypted_session_storage_roundtrip(tmp_path: Path) -> None:
 
 
 def test_encrypted_session_rejects_foreign_host_file(tmp_path: Path) -> None:
-    """Проверяет, что файл сессии, скопированный с другого ПК, отвергается и удаляется."""
+    """Проверяет, что файл сессии, скопированный с другого ПК, отвергается и сохраняется."""
     session_file = tmp_path / ".syno_session.json"
     foreign_cipher = Fernet(Fernet.generate_key())
     foreign_encrypted = foreign_cipher.encrypt(b'{"sid": "stolen_sid"}').decode("utf-8")
@@ -48,7 +48,9 @@ def test_encrypted_session_rejects_foreign_host_file(tmp_path: Path) -> None:
     loaded = storage.load()
 
     assert loaded == {}
-    assert not session_file.exists()
+    storage.clear()
+    storage.save({"sid": "new"})
+    assert session_file.read_text(encoding="utf-8") == foreign_encrypted
 
 
 def test_encrypted_credentials_roundtrip(tmp_path: Path) -> None:

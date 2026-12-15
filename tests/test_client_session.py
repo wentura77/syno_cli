@@ -164,3 +164,23 @@ async def test_late_rejection_does_not_clear_new_session(tmp_path: Path) -> None
             await base.request("test", "list", retry_auth=False)
         assert base.sid == "current"
         storage.clear.assert_not_called()
+
+
+async def test_unrelated_file_survives_login_and_logout(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Ошибочный путь кэша оставляет вход и выход рабочими без изменения чужого файла."""
+    path = tmp_path / "document"
+    original = b"private-document"
+    path.write_bytes(original)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        data = {"sid": "active"} if request_params(request)["method"] == "login" else {}
+        return httpx.Response(200, json={"success": True, "data": data})
+
+    async with BaseSynoClient(mock_settings(path), httpx.MockTransport(handler)) as base:
+        await base.login()
+        assert base.sid == "active" and path.read_bytes() == original
+        await base.logout()
+        assert base.sid is None and path.read_bytes() == original
+    assert original.decode() not in caplog.text

@@ -106,9 +106,10 @@ def test_invalid_session_file(tmp_path: Path) -> None:
     assert not path.exists()
     path.touch()
     assert storage.load() == {}
-    path.write_bytes(sessions.get_host_cipher().encrypt(b"invalid"))
+    damaged = sessions.get_host_cipher().encrypt(b"invalid")
+    path.write_bytes(damaged)
     assert storage.load() == {}
-    assert not path.exists()
+    assert path.read_bytes() == damaged
 
 
 @pytest.mark.parametrize("output", [b' "IOPlatformUUID" = "uuid"', b"", None])
@@ -142,3 +143,67 @@ def test_linux_fingerprint(tmp_path: Path) -> None:
         patch("syno_cli.session_storage.getpass.getuser", return_value="tester"),
     ):
         assert sessions.get_machine_fingerprint() == b"test-id:tester:Linux"
+
+
+def test_session_access_denied(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """Временный отказ доступа не уничтожает сессию и не раскрывает детали ОС."""
+    path = tmp_path / "session"
+    storage = sessions.EncryptedFileStorage(path)
+    storage.save({"sid": "original"})
+    detail = token_urlsafe()
+    with patch.object(sessions, "read_private", side_effect=PermissionError(detail)):
+        assert storage.load() == {}
+        storage.save({"sid": "replacement"})
+        storage.clear()
+    assert detail not in caplog.text
+    assert storage.load() == {"sid": "original"}
+
+
+def test_session_file_limits(tmp_path: Path) -> None:
+    """Лимит учитывает шифрование, пропускает точную границу и защищает старый файл."""
+    path = tmp_path / "session"
+    storage = sessions.EncryptedFileStorage(path)
+    storage.save({"sid": "original"})
+    original = path.read_bytes()
+    with patch.object(sessions, "_MAX_SESSION_BYTES", len(original)):
+        assert storage.load() == {"sid": "original"}
+        storage.save({"sid": token_urlsafe(len(original))})
+        assert path.read_bytes() == original
+    with (
+        patch.object(sessions, "_MAX_SESSION_BYTES", len(original) - 1),
+        patch.object(sessions, "get_host_cipher") as cipher,
+    ):
+        assert storage.load() == {}
+        storage.clear()
+        cipher.assert_not_called()
+    assert path.read_bytes() == original
+
+
+def test_session_link_is_preserved(tmp_path: Path) -> None:
+    """Ссылка на действующий кэш не даёт прочитать SID или заменить ссылку."""
+    target = tmp_path / "real"
+    sessions.EncryptedFileStorage(target).save({"sid": token_urlsafe()})
+    original = target.read_bytes()
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("ОС запрещает создание символических ссылок")
+    storage = sessions.EncryptedFileStorage(link)
+    assert storage.load() == {}
+    storage.save({"sid": "new"})
+    storage.clear()
+    assert link.is_symlink() and target.read_bytes() == original
+
+
+def test_session_rechecks_before_mutation(tmp_path: Path) -> None:
+    """После загрузки путь может занять другой зашифрованный файл того же пользователя."""
+    path = tmp_path / "session"
+    storage = sessions.EncryptedFileStorage(path)
+    storage.save({"sid": "first"})
+    assert storage.load() == {"sid": "first"}
+    original = sessions.get_host_cipher().encrypt(b'{"user": "example"}')
+    path.write_bytes(original)
+    storage.save({"sid": "second"})
+    storage.clear()
+    assert path.read_bytes() == original
