@@ -197,6 +197,7 @@ syno_cli/
 tests/
 ├── __init__.py
 ├── check_distribution.py                # Проверка установленного CLI и SDK вне репозитория
+├── check_nas.py                         # Проверка установленного CLI на тестовом NAS
 ├── conftest.py                          # Изоляция профилей и подмена keyring в памяти
 ├── dsm.py                               # Тестовые настройки NAS и разбор запросов HTTPX
 ├── test_access_lifecycle.py             # Смена реквизитов и отказы хранилищ
@@ -230,6 +231,7 @@ tests/
 ├── test_host_parsing.py                 # Проверка адресов NAS
 ├── test_initial_config.py               # Первичная запись config.env
 ├── test_legacy_profile_removal.py       # Удаление профилей со старым адресом
+├── test_nas_check.py                    # Проверка сценария приёмки без сети
 ├── test_network_retries.py              # Повторы GET и таймауты
 ├── test_profile_files.py                # Конкурентные изменения файлов профилей
 ├── test_profile_storage.py              # Изоляция кэша и паролей профилей
@@ -1098,6 +1100,8 @@ if __name__ == "__main__":
 ---
 
 ## Разработка и тестирование
+
+Для отдельной проверки установленного CLI на тестовом NAS используйте [check_nas.py](tests/check_nas.py). Сценарий запускается вручную и требует именованного профиля. [Подготовка профиля и порядок проверки](docs/release-notes-0.17.0.md#проверка-после-обновления-на-тестовом-nas).
 
 Зависимости зафиксированы в `poetry.lock`. При изменении зависимостей обновите его командой `poetry lock` и добавьте в коммит вместе с `pyproject.toml`.
 
