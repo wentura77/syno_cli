@@ -213,6 +213,7 @@ def test_invalid_backend_preserves_session(settings: SynoSettings) -> None:
 
 def test_oversized_password_file(settings: SynoSettings) -> None:
     """Проверка статуса ограничивает размер входных данных до расшифровки."""
+    settings.credentials_file.touch(mode=0o600, exist_ok=False)
     with settings.credentials_file.open("wb") as stream:
         stream.truncate(2 * 1024 * 1024)
     result = runner.invoke(app, _STATUS)
