@@ -1,12 +1,11 @@
 """Тестирование пограничных сценариев и отказоустойчивости подсистем VMM и Docker."""
 
-import json
 from pathlib import Path
-from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from pydantic import TypeAdapter
 from typer.testing import CliRunner
 
 from syno_cli import ConfigurationError, prepare_container
@@ -15,9 +14,11 @@ from syno_cli.client.docker import SynoDockerClient
 from syno_cli.client.vmm import SynoVmmClient
 from syno_cli.commands.main import app
 from syno_cli.constants import BYTES_IN_KB
+from syno_cli.models.base import ApiData
 from tests.dsm import mock_settings
 
 runner = CliRunner()
+_RECORDS = TypeAdapter(list[ApiData])
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +58,7 @@ def test_docker_parse_env_variables() -> None:
 @pytest.mark.asyncio
 async def test_vmm_create_guest_structures_validation(tmp_path: Path) -> None:
     """Проверяет формирование параметров дисков и сети (MAC, сеть, веса)."""
-    captured_params: dict[str, Any] = {}
+    captured_params: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal captured_params
@@ -142,13 +143,13 @@ async def test_vmm_create_guest_structures_validation(tmp_path: Path) -> None:
         assert captured_params.get("auto_sync_guest_time") == "true"
 
         # Десериализация vdisks
-        vdisks = json.loads(captured_params["vdisks"])
+        vdisks = _RECORDS.validate_json(captured_params["vdisks"])
         assert len(vdisks) == 1
         assert vdisks[0]["vdisk_size"] == 50
         assert vdisks[0]["fua"] is True
 
         # Десериализация vnics
-        vnics = json.loads(captured_params["vnics"])
+        vnics = _RECORDS.validate_json(captured_params["vnics"])
         assert len(vnics) == 1
         assert vnics[0]["network_id"] == "net-default-uuid"
         assert vnics[0]["mac"] == "02:11:32:2a:73:ac"
@@ -166,7 +167,7 @@ async def test_vmm_create_guest_structures_validation(tmp_path: Path) -> None:
 async def test_vmm_fallback_to_legacy_api_guest(tmp_path: Path) -> None:
     """Проверяет вызов SYNO.Virtualization.API.Guest при недоступности основного эндпоинта."""
     primary_called = False
-    legacy_payload: dict[str, Any] = {}
+    legacy_payload: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal primary_called, legacy_payload
@@ -227,10 +228,10 @@ async def test_vmm_fallback_to_legacy_api_guest(tmp_path: Path) -> None:
 
         # В legacy API размер диска передается в байтах
         expected_bytes = 30 * int(BYTES_IN_KB**3)
-        vdisks = json.loads(legacy_payload.get("vdisks", "[]"))
+        vdisks = _RECORDS.validate_json(legacy_payload.get("vdisks", "[]"))
         assert vdisks[0]["vdisk_size"] == expected_bytes
 
-        iso_images = json.loads(legacy_payload.get("iso_images", "[]"))
+        iso_images = TypeAdapter(list[str]).validate_json(legacy_payload["iso_images"])
         assert iso_images == ["debian.iso", "unmounted"]
     finally:
         await base.close()
@@ -300,7 +301,7 @@ async def test_docker_inspect_container(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_docker_create_container_full_payload(tmp_path: Path) -> None:
     """Проверяет создание контейнера с портами, томами, ENV-переменными и автозапуском."""
-    captured_payload: dict[str, Any] = {}
+    captured_payload: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal captured_payload
@@ -348,18 +349,16 @@ async def test_docker_create_container_full_payload(tmp_path: Path) -> None:
         assert captured_payload.get("method") == "create"
         assert captured_payload.get("name") == "app-worker"
         assert captured_payload.get("image") == "python:3.12-slim"
-        assert captured_payload.get("is_auto_start") in ("True", "true", True)
+        assert captured_payload.get("is_auto_start") in ("True", "true")
 
         raw_ports = captured_payload.get("port_bindings", "[]")
-        ports_data: Any = json.loads(str(raw_ports)) if isinstance(raw_ports, str) else raw_ports
-        assert isinstance(ports_data, list)
+        ports_data = _RECORDS.validate_json(raw_ports)
         assert len(ports_data) == 2
         assert ports_data[0] == {"host_port": 8080, "container_port": 80, "protocol": "tcp"}
         assert ports_data[1] == {"host_port": 9000, "container_port": 9000, "protocol": "tcp"}
 
         raw_vols = captured_payload.get("volume_bindings", "[]")
-        vols_data: Any = json.loads(str(raw_vols)) if isinstance(raw_vols, str) else raw_vols
-        assert isinstance(vols_data, list)
+        vols_data = _RECORDS.validate_json(raw_vols)
         assert len(vols_data) == 2
         assert vols_data[0] == {
             "host_volume_file": "/volume1/docker/app",
@@ -368,8 +367,7 @@ async def test_docker_create_container_full_payload(tmp_path: Path) -> None:
         }
 
         raw_envs = captured_payload.get("env_variables", "[]")
-        envs_data: Any = json.loads(str(raw_envs)) if isinstance(raw_envs, str) else raw_envs
-        assert isinstance(envs_data, list)
+        envs_data = _RECORDS.validate_json(raw_envs)
         assert len(envs_data) == 3
         assert {"key": "APP_ENV", "value": "production"} in envs_data
         assert {"key": "DEBUG", "value": "false"} in envs_data

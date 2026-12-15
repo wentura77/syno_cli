@@ -1,6 +1,6 @@
 [project]
 name = "syno-cli"
-version = "0.15.10"
+version = "0.15.11"
 description = "Комплексная CLI-утилита для управления Synology NAS через официальный DSM Web API"
 authors = [{name = "Vitalii Kovrigin", email = "wentura77@gmail.com"}]
 readme = "README.md"
@@ -73,8 +73,12 @@ target-version = "py311"
 exclude = [".venv", "build", "dist", ".git", "__pycache__"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "S", "C901"]
+select = ["E", "F", "I", "W", "S", "C901", "TID251"]
 ignore = ["E501"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"typing.Any".msg = "Use a concrete model, JsonValue or a type parameter."
+"typing_extensions.Any".msg = "Use a concrete model, JsonValue or a type parameter."
 
 [tool.ruff.lint.mccabe]
 max-complexity = 10

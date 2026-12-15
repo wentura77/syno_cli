@@ -1,7 +1,6 @@
 """Модульные тесты фолбэков API, стриминга и нетипичных сценариев клиентских модулей."""
 
 from pathlib import Path
-from typing import Any
 from urllib.parse import parse_qs
 
 import httpx
@@ -150,7 +149,7 @@ async def test_core_client_power_and_storage(tmp_path: Path) -> None:
     calls: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        params: dict[str, Any]
+        params: dict[str, str]
         if request.method == "POST":
             params = {k: v[0] for k, v in parse_qs(request.content.decode("utf-8")).items()}
         else:
@@ -196,12 +195,12 @@ async def test_core_client_power_and_storage(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_file_station_copy_move_and_sharing(tmp_path: Path) -> None:
     """Проверяет режимы copy_or_move (cp/mv) и генерацию публичной ссылки доступа."""
-    captured_copymove: dict[str, Any] = {}
-    captured_sharing: dict[str, Any] = {}
+    captured_copymove: dict[str, str] = {}
+    captured_sharing: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal captured_copymove, captured_sharing
-        params: dict[str, Any]
+        params: dict[str, str]
         if request.method == "POST":
             params = {k: v[0] for k, v in parse_qs(request.content.decode("utf-8")).items()}
         else:

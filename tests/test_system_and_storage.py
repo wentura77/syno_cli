@@ -1,7 +1,7 @@
 """Модульные тесты подсистем System Status & Storage (диски, RAID, аптайм, память)."""
 
-from typing import Any
-
+from syno_cli.models.base import ApiData
+from syno_cli.models.core import StorageInfo
 from syno_cli.views.formatters import colorize_status, format_bytes, format_uptime
 from syno_cli.views.tables import render_storage_disks, render_system_status
 from tests.test_views_and_tables import _capture_render
@@ -43,7 +43,7 @@ def test_memory_utilization_calculation() -> None:
 
 def test_storage_disks_parsing_and_rendering() -> None:
     """Проверяет парсинг SMART, температуры, емкости и серийных номеров накопителей."""
-    mock_storage_data: dict[str, Any] = {
+    mock_storage_data: ApiData = {
         "disks": [
             {
                 "id": "sata1",
@@ -79,14 +79,12 @@ def test_storage_disks_parsing_and_rendering() -> None:
         ],
     }
 
-    disk1 = mock_storage_data["disks"][0]
-    assert disk1["serial"] == "WD-WCC7K1TEST01"
-    assert disk1["status"] == "normal"
-    assert format_bytes(int(disk1["size_total"])) == "3.64 TB"
-
-    disk2 = mock_storage_data["disks"][1]
-    assert disk2["status"] == "warning"
-    assert disk2["smart_status"] == "failing"
+    first, second = StorageInfo.read(mock_storage_data).disks
+    assert first.serial == "WD-WCC7K1TEST01"
+    assert first.status == "normal"
+    assert format_bytes(int(first.size_total)) == "3.64 TB"
+    assert second.status == "warning"
+    assert second.smart_status == "failing"
     assert "red" in colorize_status("error")
 
     out = _capture_render(render_storage_disks, mock_storage_data)
@@ -119,13 +117,13 @@ def test_storage_pools_raid_statuses() -> None:
 
 def test_render_system_status_full_payload() -> None:
     """Проверяет рендеринг панели статуса с CPU, памятью, аптаймом и версией DSM."""
-    mock_sys_info = {
+    mock_sys_info: ApiData = {
         "model": "DS920+",
         "firmware_ver": "DSM 7.2.1-69057 Update 3",
         "sys_temp": 42,
         "up_time": "571:13:45",
     }
-    mock_utilization = {
+    mock_utilization: ApiData = {
         "cpu": {"user_load": 12, "system_load": 8},
         "memory": {"real_usage": 45},
     }

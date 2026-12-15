@@ -1,12 +1,16 @@
 """Модульные тесты слоя форматирования (formatters.py) и генераторов таблиц (tables.py)."""
 
+from collections.abc import Callable
 from io import StringIO
-from typing import Any
+from typing import ParamSpec
 from unittest.mock import patch
 
 import pytest
 from rich.console import Console
 
+from syno_cli.exceptions import DsmApiError
+from syno_cli.models.base import ApiData
+from syno_cli.models.files import FileEntry
 from syno_cli.views.formatters import (
     _parse_colon_uptime,
     colorize_status,
@@ -33,8 +37,12 @@ from syno_cli.views.tables import (
     render_vmm_images,
 )
 
+_Params = ParamSpec("_Params")
 
-def _capture_render(render_fn: Any, *args: Any, **kwargs: Any) -> str:
+
+def _capture_render(
+    render_fn: Callable[_Params, None], *args: _Params.args, **kwargs: _Params.kwargs
+) -> str:
     """Перехватывает вывод функций рендеринга Rich в строковый буфер."""
     buf = StringIO()
     test_console = Console(file=buf, force_terminal=False, width=120)
@@ -158,16 +166,20 @@ def test_detect_file_type(name: str, is_dir: bool, expected: str) -> None:
 
 def test_file_sort_key_modes() -> None:
     """Проверяет ключи сортировки элементов File Station по имени, размеру и датам."""
-    folder_item = {
-        "name": "B_Folder",
-        "isdir": True,
-        "additional": {"size": 0, "time": {"mtime": 100, "crtime": 50}},
-    }
-    file_item = {
-        "name": "A_File.txt",
-        "isdir": False,
-        "additional": {"size": 2048, "time": {"mtime": 500, "crtime": 400}},
-    }
+    folder_item = FileEntry.read(
+        {
+            "name": "B_Folder",
+            "isdir": True,
+            "additional": {"size": 0, "time": {"mtime": 100, "crtime": 50}},
+        }
+    )
+    file_item = FileEntry.read(
+        {
+            "name": "A_File.txt",
+            "isdir": False,
+            "additional": {"size": 2048, "time": {"mtime": 500, "crtime": 400}},
+        }
+    )
 
     assert _file_sort_key(folder_item, "name") == (0, "b_folder")
     assert _file_sort_key(file_item, "name") == (1, "a_file.txt")
@@ -178,8 +190,13 @@ def test_file_sort_key_modes() -> None:
 
 def test_render_system_status_and_storage() -> None:
     """Проверяет отрисовку сводной панели статуса NAS и таблицы дисков."""
-    sys_info = {"model": "DS923+", "firmware_ver": "DSM 7.2.2", "sys_temp": 38, "up_time": 7200}
-    util = {"cpu": {"user_load": 12, "system_load": 8}, "memory": {"real_usage": 45}}
+    sys_info: ApiData = {
+        "model": "DS923+",
+        "firmware_ver": "DSM 7.2.2",
+        "sys_temp": 38,
+        "up_time": 7200,
+    }
+    util: ApiData = {"cpu": {"user_load": 12, "system_load": 8}, "memory": {"real_usage": 45}}
 
     out_status = _capture_render(render_system_status, sys_info, util)
     assert "DS923+" in out_status
@@ -187,7 +204,7 @@ def test_render_system_status_and_storage() -> None:
     assert "20%" in out_status
     assert "45%" in out_status
 
-    storage_data = {
+    storage_data: ApiData = {
         "disks": [
             {
                 "name": "Drive 1",
@@ -209,7 +226,7 @@ def test_render_files_empty_and_populated() -> None:
     out_empty = _capture_render(render_files, [], "/volume1/empty")
     assert "пуст" in out_empty
 
-    items = [
+    items: list[ApiData] = [
         {
             "name": "compose.yaml",
             "path": "/docker/compose.yaml",
@@ -279,7 +296,7 @@ def test_render_docker_tables_empty_and_populated() -> None:
 
 def test_render_downloads_and_logs_and_vmm() -> None:
     """Проверяет рендеринг Download Station, системных журналов DSM и таблиц VMM."""
-    tasks = [
+    tasks: list[ApiData] = [
         {
             "id": "dbid_1",
             "title": "ubuntu.iso",
@@ -348,7 +365,7 @@ def test_render_docker_inspect_empty() -> None:
 
 def test_render_docker_inspect_nested_dsm_structure() -> None:
     """Проверяет парсинг реальной двухуровневой структуры DSM 7.2 (profile + details)."""
-    raw_inspect = {
+    raw_inspect: ApiData = {
         "profile": {
             "name": "ubuntu-squid-2",
             "image": "ubuntu/squid:6.13-25.04_edge",
@@ -405,7 +422,7 @@ def test_render_docker_inspect_nested_dsm_structure() -> None:
 
 def test_render_docker_inspect_fallback_details_only() -> None:
     """Проверяет фолбэк-парсинг при отсутствии блока profile (чистый Docker Engine)."""
-    raw_details_only = {
+    raw_details_only: ApiData = {
         "details": {
             "Name": "/standalone-redis",
             "State": {"Status": "stopped"},
@@ -461,3 +478,88 @@ def test_inspect_literal_markup_and_flat_memory() -> None:
     )
     assert "[red]web[/red]" in out and "1.00 MB" in out
     assert "unused" not in out
+
+
+@pytest.mark.parametrize("field", ["mtime", "crtime", "date", "created"])
+def test_sort_missing_time_and_literal_names(field: str) -> None:
+    """Отсутствующие даты имеют одинаковый приоритет, порядок равных элементов устойчив."""
+    items: list[ApiData] = [
+        {"name": "new", "additional": {"time": {"mtime": 100, "crtime": 100}}},
+        {"name": "[red]a[/red]", "additional": {"time": {"mtime": None, "crtime": None}}},
+        {"name": "second"},
+    ]
+    text = _capture_render(render_files, items, "/[red]dir[/red]", sort_by=field, reverse=False)
+    assert "/[red]dir[/red]" in text
+    assert text.index("[red]a[/red]") < text.index("second") < text.index("new")
+    assert items[0]["name"] == "new"
+
+
+def test_download_table_checks_all_records_before_printing() -> None:
+    """При неверной схеме задачи не печатается частичная сводка или содержимое записи."""
+    with (
+        patch("syno_cli.views.tables.console.print") as output,
+        pytest.raises(DsmApiError) as error,
+    ):
+        render_downloads([{"size": "123"}, {"size": "private-value"}], {"speed_upload": 12})
+    output.assert_not_called()
+    assert "private-value" not in str(error.value)
+
+
+def test_download_empty_fields_and_zero_size() -> None:
+    """Нулевой размер задачи, пустой каталог назначения и строковые скорости допустимы."""
+    text = _capture_render(
+        render_downloads,
+        [
+            {
+                "id": 0,
+                "title": "[b]iso[/b]",
+                "size": "0",
+                "additional": {
+                    "detail": {"destination": None},
+                    "transfer": {"speed_download": "1024"},
+                },
+            }
+        ],
+    )
+    assert "[b]iso[/b]" in text and "0.0%" in text and "None" not in text
+
+
+def test_container_stats_prefer_present_zero() -> None:
+    """Нулевые счётчики основного API приоритетнее непустых резервных полей."""
+    text = _capture_render(
+        render_docker_stats,
+        [
+            {
+                "container_name": "[b]web[/b]",
+                "cpu": 0,
+                "cpu_percent": 90,
+                "memory": 0,
+                "memory_usage": 2048,
+                "network_rx_bytes": 0,
+                "net_rx": 4096,
+                "net_tx": 1024,
+                "io_read": "8192",
+            }
+        ],
+    )
+    assert "[b]web[/b]" in text and "0.00%" in text
+    assert "1.00 KB" in text and "8.00 KB" in text
+    assert "2.00 KB" not in text and "4.00 KB" not in text
+
+
+def test_log_fallback_and_literal_message() -> None:
+    """Поля резервного API сохраняют исходную разметку и пустой основной текст."""
+    text = _capture_render(
+        render_system_logs,
+        [
+            {
+                "time": None,
+                "date": "2026-12-15",
+                "user": None,
+                "who": "[b]ops[/b]",
+                "descr": None,
+                "msg": "[/red]",
+            }
+        ],
+    )
+    assert "2026-12-15" in text and "[b]ops[/b]" in text and "[/red]" in text

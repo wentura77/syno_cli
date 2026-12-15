@@ -2,16 +2,27 @@
 
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Any, Final, Optional
+from typing import Final
 
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from syno_cli.models.base import ApiData
 from syno_cli.models.core import StorageInfo, SystemInfo, Utilization
-from syno_cli.models.docker import ContainerInspection
+from syno_cli.models.docker import (
+    ComposeProject,
+    Container,
+    ContainerInspection,
+    ContainerStats,
+    DockerImage,
+)
+from syno_cli.models.downloads import DownloadStats, DownloadTask
+from syno_cli.models.files import FileEntry
+from syno_cli.models.logs import LogEntry
+from syno_cli.models.vmm import Guest, VirtualImage
 from syno_cli.views.formatters import (
     colorize_status,
     format_bytes,
@@ -62,7 +73,7 @@ FILE_TYPE_ICONS: Final[dict[str, str]] = {
 }
 
 
-def format_timestamp(ts: Optional[int | float | str]) -> str:
+def format_timestamp(ts: int | float | str | None) -> str:
     """Преобразует Unix-timestamp в читаемый формат даты и времени.
 
     Args:
@@ -78,7 +89,7 @@ def format_timestamp(ts: Optional[int | float | str]) -> str:
         if val <= 0:
             return "—"
         return datetime.fromtimestamp(val).strftime("%Y-%m-%d %H:%M")
-    except (ValueError, TypeError, OSError):
+    except (ValueError, TypeError, OSError, OverflowError):
         return str(ts)
 
 
@@ -101,31 +112,27 @@ def detect_file_type(name: str, is_dir: bool) -> str:
     return FILE_TYPE_ICONS.get(ext, f"📄 {ext[1:].upper()[:4]}")
 
 
-def _file_sort_key(item: dict[str, Any], sort_by: str) -> tuple[int, Any]:
-    """Вычисляет ключ сортировки для элемента File Station.
+def _cell(value: str | int | None, fallback: str = "—") -> Text:
+    """Сохраняет нулевые значения и выводит данные NAS без разметки Rich."""
+    return Text(fallback if value is None else str(value))
 
-    Args:
-        item: Словарь метаданных файла или директории.
-        sort_by: Поле сортировки ('name', 'size', 'mtime', 'crtime').
 
-    Returns:
-        tuple[int, Any]: Кортеж приоритета папки и значения поля.
-    """
-    is_dir = 0 if item.get("isdir", True) else 1
-    additional = item.get("additional", {})
-    time_info = additional.get("time", {})
+def _status(value: str | int | None, fallback: str = "unknown") -> str:
+    return colorize_status(escape(fallback if value is None else str(value)))
 
-    field = sort_by.lower()
-    if field == "size":
-        val: Any = int(additional.get("size", 0))
-    elif field in ("mtime", "time", "date"):
-        val = int(time_info.get("mtime", 0)) if isinstance(time_info, dict) else 0
-    elif field in ("crtime", "created"):
-        val = int(time_info.get("crtime", 0)) if isinstance(time_info, dict) else 0
-    else:
-        val = str(item.get("name", "")).lower()
 
-    return is_dir, val
+def _file_sort_key(item: FileEntry, sort_by: str) -> tuple[int, str | int]:
+    """Возвращает приоритет каталога и ключ с единым типом для выбранного поля."""
+    priority = 0 if item.is_dir else 1
+    match sort_by.lower():
+        case "size":
+            return priority, int(item.additional.size)
+        case "mtime" | "time" | "date":
+            return priority, item.additional.time.mtime or 0
+        case "crtime" | "created":
+            return priority, item.additional.time.crtime or 0
+        case _:
+            return priority, item.name.lower()
 
 
 def render_system_status(sys_info: ApiData, util: ApiData) -> None:
@@ -185,13 +192,8 @@ def render_storage_disks(storage_data: ApiData) -> None:
     console.print(table)
 
 
-def render_docker_containers(containers: list[dict[str, Any]]) -> None:
-    """
-    Выводит таблицу контейнеров Docker / Container Manager.
-
-    Args:
-        containers (list[dict[str, Any]]): Список контейнеров из `SYNO.Docker.Container`.
-    """
+def render_docker_containers(containers: list[ApiData]) -> None:
+    """Выводит контейнеры Docker по данным DSM. Ошибки схемы вызывают DsmApiError."""
     table = Table(title="Контейнеры Docker (Container Manager)")
     table.add_column("Имя контейнера", style="bold cyan")
     table.add_column("Образ")
@@ -199,45 +201,36 @@ def render_docker_containers(containers: list[dict[str, Any]]) -> None:
     table.add_column("CPU %", justify="right")
     table.add_column("Память", justify="right")
 
-    for item in containers:
-        name = str(item.get("name", "—"))
-        image = str(item.get("image", "—"))
-        status = str(item.get("status", "unknown"))
-        cpu = f"{item.get('cpu_priority', 0)}%"
-        mem = format_bytes(int(item.get("memory", 0)))
-        table.add_row(name, image, colorize_status(status), cpu, mem)
+    for row in containers:
+        item = Container.read(row)
+        table.add_row(
+            _cell(item.name),
+            _cell(item.image),
+            _status(item.status),
+            Text(f"{item.cpu_priority or 0}%"),
+            format_bytes(int(item.memory)),
+        )
 
     console.print(table)
 
 
-def render_docker_images(images: list[dict[str, Any]]) -> None:
-    """
-    Выводит таблицу локальных Docker-образов на NAS.
-
-    Args:
-        images (list[dict[str, Any]]): Список образов из `SYNO.Docker.Image`.
-    """
+def render_docker_images(images: list[ApiData]) -> None:
+    """Выводит локальные образы Docker по данным DSM. Ошибки схемы вызывают DsmApiError."""
     table = Table(title="Локальные образы Docker")
     table.add_column("Репозиторий", style="bold cyan")
     table.add_column("Теги")
     table.add_column("Размер", justify="right")
 
-    for img in images:
-        repo = str(img.get("repository", "—"))
-        tags = ", ".join(img.get("tags", ["latest"]))
-        size = format_bytes(int(img.get("size", 0)))
-        table.add_row(repo, tags, size)
+    for row in images:
+        image = DockerImage.read(row)
+        tags = ", ".join(image.tags) if "tags" in image.model_fields_set else "latest"
+        table.add_row(_cell(image.repository), Text(tags), format_bytes(int(image.size)))
 
     console.print(table)
 
 
-def render_vmm_guests(guests: list[dict[str, Any]]) -> None:
-    """
-    Выводит таблицу виртуальных машин из Virtual Machine Manager (VMM).
-
-    Args:
-        guests (list[dict[str, Any]]): Список гостевых машин из `SYNO.Virtualization.API.Guest`.
-    """
+def render_vmm_guests(guests: list[ApiData]) -> None:
+    """Выводит виртуальные машины VMM по данным DSM. Ошибки схемы вызывают DsmApiError."""
     table = Table(title="Виртуальные машины (Synology VMM)")
     table.add_column("Имя ВМ", style="bold cyan")
     table.add_column("ID")
@@ -245,93 +238,95 @@ def render_vmm_guests(guests: list[dict[str, Any]]) -> None:
     table.add_column("vCPU", justify="right")
     table.add_column("RAM", justify="right")
 
-    for guest in guests:
-        name = str(guest.get("guest_name", "—"))
-        gid = str(guest.get("guest_id", "—"))
-        status = str(guest.get("status", "unknown"))
-        vcpu = str(guest.get("vcpu_num", "—"))
-        vram_mb = int(guest.get("vram_size", 0))
-        table.add_row(name, gid, colorize_status(status), vcpu, f"{vram_mb} MB")
+    for row in guests:
+        guest = Guest.read(row)
+        table.add_row(
+            _cell(guest.guest_name),
+            _cell(guest.guest_id),
+            _status(guest.status),
+            _cell(guest.vcpu_num if "vcpu_num" in guest.model_fields_set else None),
+            f"{int(guest.vram_size)} MB",
+        )
+
     console.print(table)
 
 
 render_vms = render_vmm_guests
 
 
-def render_files(
-    items: list[dict[str, Any]],
-    current_path: str,
-    sort_by: str = "mtime",
-    reverse: bool = True,
-) -> None:
-    """Выводит содержимое директории File Station с поддержкой категорий и сортировки.
-
-    Args:
-        items: Список файлов и папок, полученных от DSM Web API.
-        current_path: Отображаемый путь к текущему каталогу.
-        sort_by: Поле сортировки ('name', 'size', 'mtime', 'crtime').
-        reverse: Инвертировать порядок сортировки (по убыванию).
-    """
-    sorted_items = sorted(items, key=lambda x: _file_sort_key(x, sort_by), reverse=reverse)
-    if not sorted_items:
-        console.print(f"[dim]📁 Каталог '{current_path}' пуст.[/dim]")
-        return
-
-    sort_title = f" (сортировка: {sort_by}{', убыв.' if reverse else ''})"
-    table = Table(title=f"Содержимое каталога: {current_path}{sort_title}")
+def _file_table(title: str) -> Table:
+    table = Table(title=Text(title))
     table.add_column("Тип", width=9)
     table.add_column("Имя", style="bold white")
     table.add_column("Размер", justify="right")
     table.add_column("Изменен", style="cyan", no_wrap=True)
     table.add_column("Создан", style="dim", no_wrap=True)
     table.add_column("Путь", style="dim")
+    return table
 
+
+def render_files(
+    items: list[ApiData],
+    current_path: str,
+    sort_by: str = "mtime",
+    reverse: bool = True,
+) -> None:
+    """Выводит каталог current_path, сортируя записи items по полю sort_by.
+
+    При reverse=True порядок обратный. Ошибки схемы DSM вызывают DsmApiError.
+    """
+    sorted_items = sorted(
+        (FileEntry.read(row) for row in items),
+        key=lambda item: _file_sort_key(item, sort_by),
+        reverse=reverse,
+    )
+    if not sorted_items:
+        console.print(Text(f"📁 Каталог '{current_path}' пуст.", style="dim"))
+        return
+
+    sort_title = f" (сортировка: {sort_by}{', убыв.' if reverse else ''})"
+    table = _file_table(f"Содержимое каталога: {current_path}{sort_title}")
     for item in sorted_items:
-        is_dir = bool(item.get("isdir", True))
-        name = str(item.get("name", "—"))
-        path = str(item.get("path", "—"))
-
-        additional = item.get("additional", {})
-        size = int(additional.get("size", 0))
-        size_str = "—" if is_dir else format_bytes(size)
-
-        time_info = additional.get("time", {})
-        mtime = time_info.get("mtime") if isinstance(time_info, dict) else None
-        crtime = time_info.get("crtime") if isinstance(time_info, dict) else None
-
+        times = item.additional.time
         table.add_row(
-            detect_file_type(name, is_dir),
-            name,
-            size_str,
-            format_timestamp(mtime),
-            format_timestamp(crtime),
-            path,
+            Text(detect_file_type(item.name, item.is_dir)),
+            Text(item.name),
+            "—" if item.is_dir else format_bytes(int(item.additional.size)),
+            format_timestamp(times.mtime),
+            format_timestamp(times.crtime),
+            _cell(item.path),
         )
 
     console.print(table)
 
 
-def render_downloads(tasks: list[dict[str, Any]], stats: Optional[dict[str, Any]] = None) -> None:
-    """
-    Выводит сводку скоростей и таблицу активных задач в Download Station.
+def _download_summary(stats: DownloadStats, count: int) -> Panel:
+    return Panel(
+        f"⬇ Скачивание: [bold green]{format_speed(int(stats.speed_download))}[/bold green]   |   "
+        f"⬆ Отдача: [bold cyan]{format_speed(int(stats.speed_upload))}[/bold cyan]   |   "
+        f"Всего задач: [bold white]{count}[/bold white]",
+        title="[bold blue]Статус Download Station[/bold blue]",
+        expand=False,
+    )
 
-    Args:
-        tasks: Список задач скачивания.
-        stats: Словарь общей статистики скоростей.
-    """
-    if stats:
-        dl_speed = format_speed(int(stats.get("speed_download", 0)))
-        ul_speed = format_speed(int(stats.get("speed_upload", 0)))
-        console.print(
-            Panel(
-                f"⬇ Скачивание: [bold green]{dl_speed}[/bold green]   |   "
-                f"⬆ Отдача: [bold cyan]{ul_speed}[/bold cyan]   |   "
-                f"Всего задач: [bold white]{len(tasks)}[/bold white]",
-                title="[bold blue]Статус Download Station[/bold blue]",
-                expand=False,
-            )
-        )
 
+def _add_task(table: Table, task: DownloadTask) -> None:
+    transfer = task.additional.transfer
+    size = int(task.size)
+    percent = int(transfer.size_downloaded) / size * 100 if size else 0
+    table.add_row(
+        _cell(task.id),
+        _cell(task.title),
+        _cell(task.additional.detail.destination),
+        _status(task.status),
+        format_bytes(size),
+        f"{percent:.1f}%",
+        format_speed(int(transfer.speed_download)),
+    )
+
+
+def render_downloads(tasks: list[ApiData], stats: ApiData | None = None) -> None:
+    """Выводит задачи и скорости Download Station. Ошибки схемы вызывают DsmApiError."""
     table = Table(title="Задачи Download Station")
     table.add_column("ID", style="bold cyan")
     table.add_column("Имя файла / Задачи")
@@ -341,38 +336,34 @@ def render_downloads(tasks: list[dict[str, Any]], stats: Optional[dict[str, Any]
     table.add_column("Прогресс", justify="right")
     table.add_column("Скорость ⬇", justify="right")
 
-    for task in tasks:
-        tid = str(task.get("id", "—"))
-        title = str(task.get("title", "—"))
-        status = str(task.get("status", "unknown"))
-        size = int(task.get("size", 0))
+    for row in tasks:
+        _add_task(table, DownloadTask.read(row))
+    if stats:
+        console.print(_download_summary(DownloadStats.read(stats), len(tasks)))
 
-        additional = task.get("additional", {})
-        destination = str(additional.get("detail", {}).get("destination", "—"))
-        transfer = additional.get("transfer", {})
-        downloaded = int(transfer.get("size_downloaded", 0))
-        speed_dl = int(transfer.get("speed_download", 0))
-        pct = f"{(downloaded / size * 100):.1f}%" if size > 0 else "0.0%"
-
-        table.add_row(
-            tid,
-            title,
-            destination,
-            colorize_status(status),
-            format_bytes(size),
-            pct,
-            format_speed(speed_dl),
-        )
     console.print(table)
 
 
-def render_docker_stats(stats: list[dict[str, Any]]) -> None:
-    """
-    Отрисовывает таблицу утилизации ресурсов Docker-контейнерами в реальном времени.
+def _add_container_stats(table: Table, item: ContainerStats) -> None:
+    # Явный ноль приоритетнее резервного поля старой версии DSM.
+    fields = item.model_fields_set
+    cpu = item.cpu if "cpu" in fields else item.cpu_percent
+    memory = item.memory if "memory" in fields else item.memory_usage
+    rx = item.network_rx_bytes if "network_rx_bytes" in fields else item.net_rx
+    tx = item.network_tx_bytes if "network_tx_bytes" in fields else item.net_tx
+    read = item.io_read_bytes if "io_read_bytes" in fields else item.io_read
+    written = item.io_write_bytes if "io_write_bytes" in fields else item.io_write
+    table.add_row(
+        _cell(item.name or item.container_name),
+        Text(cpu) if isinstance(cpu, str) else f"{cpu:.2f}%",
+        Text(memory) if isinstance(memory, str) else format_bytes(memory),
+        f"{format_bytes(int(rx))} / {format_bytes(int(tx))}",
+        f"{format_bytes(int(read))} / {format_bytes(int(written))}",
+    )
 
-    Args:
-        stats: Список метрик контейнеров.
-    """
+
+def render_docker_stats(stats: list[ApiData]) -> None:
+    """Выводит метрики контейнеров. Ошибки схемы вызывают DsmApiError."""
     if not stats:
         console.print("[dim]Нет активных метрик контейнеров Docker.[/dim]")
         return
@@ -384,22 +375,8 @@ def render_docker_stats(stats: list[dict[str, Any]]) -> None:
     table.add_column("Сеть (RX / TX)", justify="right")
     table.add_column("Диск I/O (R / W)", justify="right")
 
-    for item in stats:
-        name = str(item.get("name", item.get("container_name", "—")))
-        cpu = item.get("cpu", item.get("cpu_percent", 0.0))
-        cpu_str = f"{cpu:.2f}%" if isinstance(cpu, (int, float)) else str(cpu)
-
-        mem_usage = item.get("memory", item.get("memory_usage", 0))
-        mem_str = (
-            format_bytes(int(mem_usage)) if isinstance(mem_usage, (int, float)) else str(mem_usage)
-        )
-
-        rx = format_bytes(int(item.get("network_rx_bytes", item.get("net_rx", 0))))
-        tx = format_bytes(int(item.get("network_tx_bytes", item.get("net_tx", 0))))
-        r_io = format_bytes(int(item.get("io_read_bytes", item.get("io_read", 0))))
-        w_io = format_bytes(int(item.get("io_write_bytes", item.get("io_write", 0))))
-
-        table.add_row(name, cpu_str, mem_str, f"{rx} / {tx}", f"{r_io} / {w_io}")
+    for row in stats:
+        _add_container_stats(table, ContainerStats.read(row))
 
     console.print(table)
 
@@ -418,13 +395,17 @@ def render_docker_logs(logs: list[str]) -> None:
         console.print(line, markup=False)
 
 
-def render_docker_projects(projects: list[dict[str, Any]]) -> None:
-    """
-    Отрисовывает таблицу проектов Docker Compose.
+def _project_status(value: str | None) -> str:
+    status = (value or "—").lower()
+    if status in ("running", "active", "up"):
+        return "[bold green]Запущен[/bold green]"
+    if status in ("stopped", "inactive", "down"):
+        return "[bold red]Остановлен[/bold red]"
+    return f"[yellow]{escape(status)}[/yellow]"
 
-    Args:
-        projects: Список проектов из `SYNO.Docker.Project`.
-    """
+
+def render_docker_projects(projects: list[ApiData]) -> None:
+    """Выводит проекты Compose по данным DSM. Ошибки схемы вызывают DsmApiError."""
     if not projects:
         console.print("[dim]Нет созданных проектов Docker Compose.[/dim]")
         return
@@ -435,30 +416,32 @@ def render_docker_projects(projects: list[dict[str, Any]]) -> None:
     table.add_column("Сервисы (контейнеры)", justify="center")
     table.add_column("Путь / Папка", style="cyan")
 
-    for proj in projects:
-        name = str(proj.get("name", "—"))
-        status_raw = str(proj.get("status", "")).lower()
-        if status_raw in ("running", "active", "up"):
-            status = "[bold green]Запущен[/bold green]"
-        elif status_raw in ("stopped", "inactive", "down"):
-            status = "[bold red]Остановлен[/bold red]"
-        else:
-            status = f"[yellow]{status_raw or '—'}[/yellow]"
-
-        services_count = len(proj.get("services", proj.get("containers", [])))
-        path_str = str(proj.get("path", proj.get("share_path", "—")))
-        table.add_row(name, status, str(services_count), path_str)
+    for row in projects:
+        project = ComposeProject.read(row)
+        services = (
+            project.services if "services" in project.model_fields_set else project.containers
+        )
+        table.add_row(
+            _cell(project.name),
+            _project_status(project.status),
+            str(len(services)),
+            _cell(project.path or project.share_path),
+        )
 
     console.print(table)
 
 
-def render_system_logs(logs: list[dict[str, Any]]) -> None:
-    """
-    Отображает таблицу системного журнала событий DSM.
+def _log_level(value: str | int | None) -> str:
+    level = str(value).lower()
+    if level in ("err", "error", "critical"):
+        return "[bold red]ERROR[/bold red]"
+    if level in ("warn", "warning"):
+        return "[bold yellow]WARN[/bold yellow]"
+    return "[green]INFO[/green]"
 
-    Args:
-        logs: Список записей системного журнала.
-    """
+
+def render_system_logs(logs: list[ApiData]) -> None:
+    """Выводит записи системного журнала по данным DSM. Ошибки схемы вызывают DsmApiError."""
     if not logs:
         console.print("[dim]Записей в системном журнале не найдено.[/dim]")
         return
@@ -469,31 +452,22 @@ def render_system_logs(logs: list[dict[str, Any]]) -> None:
     table.add_column("Пользователь", style="bold white")
     table.add_column("Событие / Описание", style="white")
 
-    for item in logs:
-        time_str = str(item.get("time", item.get("date", "—")))
-        lvl_raw = str(item.get("level", "info")).lower()
-
-        if lvl_raw in ("err", "error", "critical"):
-            level_fmt = "[bold red]ERROR[/bold red]"
-        elif lvl_raw in ("warn", "warning"):
-            level_fmt = "[bold yellow]WARN[/bold yellow]"
-        else:
-            level_fmt = "[green]INFO[/green]"
-
-        user = str(item.get("user", item.get("who", "SYSTEM")))
-        desc = str(item.get("descr", item.get("msg", item.get("text", "—")))).strip()
-        table.add_row(time_str, level_fmt, user, desc)
+    for row in logs:
+        entry = LogEntry.read(row)
+        timestamp = entry.time if entry.time is not None else entry.date
+        description = entry.descr or entry.msg or entry.text or "—"
+        table.add_row(
+            _cell(timestamp),
+            _log_level(entry.level),
+            _cell(entry.user or entry.who, "SYSTEM"),
+            Text(description.strip()),
+        )
 
     console.print(table)
 
 
-def render_vmm_images(images: list[dict[str, Any]]) -> None:
-    """
-    Выводит таблицу образов и шаблонов дисков в Synology VMM.
-
-    Args:
-        images: Список образов VMM.
-    """
+def render_vmm_images(images: list[ApiData]) -> None:
+    """Выводит образы VMM по данным DSM. Ошибки схемы вызывают DsmApiError."""
     if not images:
         console.print("[dim]В репозитории VMM нет зарегистрированных образов.[/dim]")
         return
@@ -505,13 +479,16 @@ def render_vmm_images(images: list[dict[str, Any]]) -> None:
     table.add_column("Статус", justify="center")
     table.add_column("Размер", justify="right")
 
-    for img in images:
-        name = str(img.get("image_name", img.get("name", "—")))
-        img_id = str(img.get("image_id", img.get("id", "—")))
-        img_type = str(img.get("type", "iso")).upper()
-        status = colorize_status(str(img.get("status", "ready")))
-        size = format_bytes(int(img.get("size", 0)))
-        table.add_row(name, img_id, img_type, status, size)
+    for row in images:
+        image = VirtualImage.read(row)
+        identifier = image.image_id if image.image_id is not None else image.id
+        table.add_row(
+            _cell(image.image_name or image.name),
+            _cell(identifier),
+            Text(str(image.type).upper() if image.type is not None else "ISO"),
+            _status(image.status, "ready"),
+            format_bytes(int(image.size)),
+        )
 
     console.print(table)
 
