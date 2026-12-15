@@ -13,7 +13,7 @@ from syno_cli.client import auth, discovery
 from syno_cli.client.protocol import ApiMap
 from syno_cli.client.retry import ReadRetries
 from syno_cli.config import DEFAULT_SESSION_FILE, SynoSettings
-from syno_cli.constants import SESSION_EXPIRED_CODES
+from syno_cli.constants import DSM_ERR_UNKNOWN, SESSION_EXPIRED_CODES
 from syno_cli.exceptions import DsmApiError, DsmAuthError
 from syno_cli.models.network import NetworkPolicy
 from syno_cli.models.session import CachedSession, SessionScope
@@ -58,6 +58,7 @@ class SessionManager:
         if config.profile_key:
             self._scope = (*self._scope, config.profile_key)
         self._lock = asyncio.Lock()
+        self._generation = 0
         self.sid: str | None = None
         self.api_map: ApiMap = {}
         self._has_discovered = False
@@ -91,6 +92,10 @@ class SessionManager:
 
     def clear(self) -> None:
         """Удаляет локальный SID, cookie HTTPX и кэш сессии."""
+        self._generation += 1
+        self._forget_session()
+
+    def _forget_session(self) -> None:
         self.sid = None
         self.client.cookies.clear()
         try:
@@ -107,9 +112,15 @@ class SessionManager:
         self._save()
         return self.api_map
 
+    def _check_generation(self, generation: int) -> None:
+        if generation != self._generation:
+            self.client.cookies.clear()
+            raise DsmAuthError(DSM_ERR_UNKNOWN, auth.AUTH_API, "Сессия очищена во время входа.")
+
     async def _ensure_map(self) -> None:
         if self.api_map or self._has_discovered:
             return
+        generation = self._generation
         try:
             await self.discover()
         except (httpx.HTTPStatusError, DsmApiError) as exc:
@@ -124,19 +135,24 @@ class SessionManager:
             self._has_discovered = True
             logger.debug("Карта API недоступна, используются стандартные пути DSM.")
 
+        self._check_generation(generation)
+
     def _auth_endpoint(self) -> tuple[str, int]:
         if auth.AUTH_API not in self.api_map:
             return auth.AUTH_PATH, auth.AUTH_VERSION
         return discovery.resolve(self.api_map, auth.AUTH_API, auth.AUTH_VERSION)
 
     async def _login(self, otp_code: str | None) -> str:
+        generation = self._generation
         try:
-            self.sid = await auth.login(self.client, self._config, self._auth_endpoint(), otp_code)
+            sid = await auth.login(self.client, self._config, self._auth_endpoint(), otp_code)
         except DsmAuthError:
             self.clear()
             raise
+        self._check_generation(generation)
+        self.sid = sid
         self._save()
-        return self.sid
+        return sid
 
     async def login(self, otp_code: str | None = None) -> str:
         """Выполняет явный вход с OTP и возвращает SID. При отказе вызывает DsmAuthError."""
@@ -145,29 +161,35 @@ class SessionManager:
             return await self._login(otp_code)
 
     async def logout(self) -> None:
-        """Завершает сессию и очищает кэш даже при ошибке транспорта."""
+        """Очищает сессию даже при отказе DSM (DsmApiError) или ошибке HTTP (HTTPError)."""
         async with self._lock:
             if not self.sid:
+                self._generation += 1
                 return
             try:
                 await auth.logout(self.client, self._auth_endpoint(), self.sid)
             finally:
                 self.clear()
 
-    def _discard_if_current(self, expired: str | None) -> None:
-        if expired is not None and expired == self.sid:
-            self.clear()
+    async def _ensure_locked(self) -> str:
+        await self._ensure_map()
+        return self.sid or await self._login(None)
 
-    async def ensure(self, expired: str | None = None) -> str:
-        """Возвращает актуальный SID или вызывает DsmAuthError при отказе DSM.
-
-        Args:
-            expired: SID отклонённого запроса. Не сбрасывает более новую сессию.
-        """
+    async def ensure(self) -> str:
+        """Возвращает актуальный SID или вызывает DsmAuthError при отказе DSM."""
         async with self._lock:
-            self._discard_if_current(expired)
-            await self._ensure_map()
-            return self.sid or await self._login(None)
+            return await self._ensure_locked()
+
+    async def _recover(self, expired: str, generation: int, can_retry: bool) -> str | None:
+        async with self._lock:
+            # После явного выхода старый запрос не должен использовать даже новый SID.
+            if generation != self._generation:
+                return None
+            if expired == self.sid:
+                self._forget_session()
+            if not can_retry:
+                return None
+            return await self._ensure_locked()
 
     async def execute(
         self, operation: Callable[[str], Awaitable[_Result]], can_retry: bool
@@ -181,15 +203,17 @@ class SessionManager:
         Raises:
             DsmApiError: Невосстановимая ошибка DSM или повторный отказ.
         """
-        sid = await self.ensure()
+        async with self._lock:
+            sid = await self._ensure_locked()
+            generation = self._generation
         while True:
             try:
                 return await operation(sid)
             except DsmApiError as exc:
                 if exc.code not in SESSION_EXPIRED_CODES:
                     raise
-                if not can_retry:
-                    self._discard_if_current(sid)
+                refreshed = await self._recover(sid, generation, can_retry)
+                if refreshed is None:
                     raise
+                sid = refreshed
                 can_retry = False
-                sid = await self.ensure(expired=sid)

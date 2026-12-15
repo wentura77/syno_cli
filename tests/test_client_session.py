@@ -8,7 +8,8 @@ from unittest.mock import create_autospec
 import httpx
 import pytest
 
-from syno_cli import BaseSynoClient, DsmApiError, SynoDSM
+from syno_cli import BaseSynoClient, DsmApiError, DsmAuthError, SynoDSM
+from syno_cli.constants import DSM_ERR_UNKNOWN
 from syno_cli.session_storage import BaseSessionStorage
 from tests.dsm import mock_settings, request_params
 
@@ -184,3 +185,98 @@ async def test_unrelated_file_survives_login_and_logout(
         await base.logout()
         assert base.sid is None and path.read_bytes() == original
     assert original.decode() not in caplog.text
+
+
+@pytest.mark.parametrize("action", ["logout", "clear", "login_again"])
+async def test_late_expiry_cannot_resume_after_logout(tmp_path: Path, action: str) -> None:
+    """Поздний отказ не разрешает повтор POST после выхода, даже с новым SID."""
+    sent, resume = asyncio.Event(), asyncio.Event()
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        method = request_params(request)["method"]
+        calls.append(method)
+        if method == "create":
+            sent.set()
+            await resume.wait()
+            return httpx.Response(200, json={"success": False, "error": {"code": 119}})
+        data = {"sid": "fresh"} if method == "login" else {}
+        return httpx.Response(200, json={"success": True, "data": data})
+
+    async with BaseSynoClient(
+        mock_settings(tmp_path / "sid"), httpx.MockTransport(handler)
+    ) as base:
+        base.api_map = {"test": {}}
+        base.sid = "old"
+        async with asyncio.timeout(5):
+            pending = asyncio.create_task(base.request("test", "create", http_method="POST"))
+            await sent.wait()
+            if action == "clear":
+                base.clear_session()
+            else:
+                await base.logout()
+            if action == "login_again":
+                await base.login()
+            resume.set()
+            with pytest.raises(DsmApiError) as error:
+                await pending
+        assert error.value.code == 119
+        assert calls.count("create") == 1
+        assert calls.count("login") == int(action == "login_again")
+        assert base.sid == ("fresh" if action == "login_again" else None)
+
+
+@pytest.mark.parametrize("body", [b'{"success":false,"error":{"code":105}}', b"invalid"])
+async def test_logout_requires_confirmation(tmp_path: Path, body: bytes) -> None:
+    """HTTP 200 без успешного ответа DSM не подтверждает выход, но локальный SID очищается."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body)
+
+    async with BaseSynoClient(
+        mock_settings(tmp_path / "sid"), httpx.MockTransport(handler)
+    ) as base:
+        base.sid = "active"
+        with pytest.raises(DsmApiError):
+            await base.logout()
+        assert base.sid is None
+
+
+@pytest.mark.parametrize("stage", ["query", "login"])
+async def test_clear_during_login_discards_late_session(tmp_path: Path, stage: str) -> None:
+    """Очистка во время обнаружения API или входа не позволяет восстановить SID из ответа."""
+    calls: list[str] = []
+    cache = tmp_path / "sid"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        method = request_params(request)["method"]
+        calls.append(method)
+        if method == stage:
+            base.clear_session()
+        data = {"sid": "late"} if method == "login" else {}
+        return httpx.Response(
+            200, json={"success": True, "data": data}, headers={"Set-Cookie": "id=late"}
+        )
+
+    async with BaseSynoClient(mock_settings(cache), httpx.MockTransport(handler)) as base:
+        with pytest.raises(DsmAuthError):
+            await base.login()
+        assert base.sid is None and not base.client.cookies
+        assert not cache.exists()
+        assert calls == (["query"] if stage == "query" else ["query", "login"])
+
+
+@pytest.mark.parametrize("code", ["403", 404.0, True])
+async def test_malformed_login_code(tmp_path: Path, code: str | float | bool) -> None:
+    """Неверный тип ошибки не должен имитировать отказ двухфакторной аутентификации."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"success": False, "error": {"code": code}})
+
+    async with BaseSynoClient(
+        mock_settings(tmp_path / "sid"), httpx.MockTransport(handler)
+    ) as base:
+        base.api_map = {"test": {}}
+        with pytest.raises(DsmAuthError) as error:
+            await base.login()
+        assert error.value.code == DSM_ERR_UNKNOWN

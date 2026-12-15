@@ -109,7 +109,12 @@ class BaseSynoClient:
         return await self._session.login(otp_code)
 
     async def logout(self) -> None:
-        """Завершает сессию DSM, очищая локальные данные даже при ошибке HTTP."""
+        """Завершает сессию и очищает локальные данные даже при ошибке.
+
+        Raises:
+            DsmApiError: DSM не подтвердил выход.
+            httpx.HTTPError: Ошибка HTTP или транспорта.
+        """
         await self._session.logout()
 
     def resolve_endpoint(self, api_name: str, default_version: int = 1) -> tuple[str, int]:

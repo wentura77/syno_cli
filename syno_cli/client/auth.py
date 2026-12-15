@@ -3,8 +3,9 @@
 from typing import Literal
 
 import httpx
-from pydantic import BaseModel, Field, RootModel, ValidationError
+from pydantic import BaseModel, Field, RootModel, StrictInt, ValidationError
 
+from syno_cli.client.protocol import parse_response
 from syno_cli.config import SynoSettings
 from syno_cli.constants import DSM_ERR_BAD_CREDENTIALS, DSM_ERR_UNKNOWN, SESSION_NAME
 from syno_cli.exceptions import DsmAuthError
@@ -25,7 +26,7 @@ class _Success(BaseModel):
 class _FailureDetail(BaseModel):
     """Код отказа DSM."""
 
-    code: int = DSM_ERR_BAD_CREDENTIALS
+    code: StrictInt = DSM_ERR_BAD_CREDENTIALS
 
 
 class _Failure(BaseModel):
@@ -98,6 +99,7 @@ async def logout(client: httpx.AsyncClient, endpoint: tuple[str, int], sid: str)
     """Завершает сессию sid по указанному маршруту DSM.
 
     Raises:
+        DsmApiError: DSM не подтвердил завершение сессии.
         httpx.HTTPError: Сервер не принял запрос или недоступен.
     """
     path, version = endpoint
@@ -113,3 +115,4 @@ async def logout(client: httpx.AsyncClient, endpoint: tuple[str, int], sid: str)
         },
     )
     response.raise_for_status()
+    parse_response(response.content, AUTH_API)
