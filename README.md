@@ -6,6 +6,8 @@
 
 ---
 
+[Безопасность и сообщение об уязвимостях](SECURITY.md)
+
 ## Основные возможности
 
 - **Аутентификация и безопасность:**
@@ -694,6 +696,15 @@ syno_cli download resume <task_id>
 syno_cli download delete dbid_1
 
 ```
+
+**Совместимость JSON и JSONL.** Команды `download` выводят только перечисленные ниже поля, если они есть в ответе DSM.
+
+- В `download list` для каждой задачи из `tasks` доступны `id`, `title`, `status`, `size`, `additional.detail.destination` и поля `size_downloaded`, `speed_download`, `speed_upload` внутри `additional.transfer`. В `stats` остаются `speed_download` и `speed_upload`.
+- Для `add`, `pause`, `resume` и `delete` сохраняются идентификаторы `id`, `task_id`, `taskid`, числовой код `error` и логические признаки `done`, `success`.
+
+CLI заменяет строковые значения, содержащие `://` или `magnet:`, на `***`. Это касается и заголовка задачи. Если скрипту нужны дополнительные поля, используйте SDK, например `await nas.downloads.list_tasks()`. Ответ SDK может содержать секреты.
+
+Ссылка из аргумента `download add` может остаться в истории оболочки и списке процессов. Для подписанных ссылок используйте SDK и читайте ссылку из защищённого хранилища.
 
 ---
 

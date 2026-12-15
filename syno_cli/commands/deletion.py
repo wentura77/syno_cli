@@ -7,6 +7,7 @@ from syno_cli.commands.confirmation import confirm_action, describe, preview
 from syno_cli.commands.connection import select_connection
 from syno_cli.deletion import execute_deletion
 from syno_cli.models.deletion import DeleteOperation, Deletion
+from syno_cli.views.downloads import download_result
 
 _ACTIONS = {
     DeleteOperation.FILE: "Удаление файла или папки",
@@ -47,4 +48,6 @@ async def run_deletion(
     confirm_action(message, is_confirmed, is_json, "Подтвердить удаление?")
     async with connection.create_client() as nas:
         result = await execute_deletion(nas, deletion)
+    if deletion.operation == DeleteOperation.TASK:
+        result = download_result(result)
     return CommandResult(result, lambda _: typer.echo(f"Удалено: {deletion.target}"))
