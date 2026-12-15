@@ -2,11 +2,8 @@
 
 Предоставляет два защищенных бэкенда хранения сессионных данных Synology DSM:
 1. `EncryptedFileStorage` — локальный файл в кэш-директории пользователя (`platformdirs.user_cache_dir`),
-   зашифрованный симметричным алгоритмом Fernet (AES-128-CBC + HMAC-SHA256). Ключ шифрования
-   динамически вычисляется на лету через `PBKDF2HMAC` (SHA-256, 100 000 итераций) на основе
-   уникального идентификатора машины (`/etc/machine-id` в Linux или `IOPlatformUUID` в macOS)
-   и имени текущего пользователя ОС. Эти данные могут быть известны другим пользователям,
-   поэтому защита файла также зависит от прав доступа.
+   зашифрованный Fernet. Для старого формата ключ выводится из отпечатка хоста и пользователя
+   через PBKDF2. Формат v2 требует отдельного внешнего ключа и использует HKDF-SHA256.
 2. `KeyringStorage` — системная связка ключей операционной системы (Secret Service / GNOME Keyring,
    macOS Keychain, Windows Credential Locker).
 """
@@ -32,6 +29,7 @@ from syno_cli.constants import (
     PBKDF2_KEY_LENGTH,
 )
 from syno_cli.exceptions import ConfigurationError
+from syno_cli.file_cipher import FileCipher, file_cipher
 from syno_cli.keyring_access import delete_entry, is_keyring_available, read_entry, write_entry
 from syno_cli.models.base import ApiData
 from syno_cli.models.session import CachedSession
@@ -135,17 +133,6 @@ def get_host_cipher() -> Fernet:
     return Fernet(key)
 
 
-def decrypt_record(cipher: Fernet, token: bytes) -> bytes:
-    """Расшифровывает целую запись. Ошибка подписи или кодировки вызывает InvalidToken."""
-    # Декодер Fernet может пропустить посторонние байты вокруг корректной записи.
-    try:
-        if base64.urlsafe_b64encode(base64.urlsafe_b64decode(token)) != token:
-            raise InvalidToken
-    except ValueError:
-        raise InvalidToken from None
-    return cipher.decrypt(token)
-
-
 class BaseSessionStorage(ABC):
     """Абстрактный базовый класс бэкенда хранения сессии."""
 
@@ -191,7 +178,7 @@ class EncryptedFileStorage(BaseSessionStorage):
         self._version: FileVersion | None = None
 
     def _read_session(
-        self, cipher: Fernet | None = None
+        self, cipher: FileCipher | None = None
     ) -> tuple[CachedSession | None, FileVersion | None]:
         """Читает данные и версию вместе. Отсутствие файла отличается от отказа чтения."""
         try:
@@ -200,9 +187,9 @@ class EncryptedFileStorage(BaseSessionStorage):
             return None, None
 
         if cipher is None:
-            cipher = get_host_cipher()
+            cipher = file_cipher(get_host_cipher(), get_machine_fingerprint, "session")
         try:
-            data = CachedSession.model_validate_json(decrypt_record(cipher, snapshot.content))
+            data = CachedSession.model_validate_json(cipher.decrypt(snapshot.content))
         except (InvalidToken, ValueError, RecursionError):
             raise ConfigurationError("Файл кэша не распознан. Проверьте путь к сессии.") from None
         return data, snapshot.version
@@ -219,7 +206,7 @@ class EncryptedFileStorage(BaseSessionStorage):
             raise ConfigurationError("Кэш сессии не соответствует выбранному профилю.")
         return version
 
-    def _checked_version(self, cipher: Fernet | None = None) -> FileVersion | None:
+    def _checked_version(self, cipher: FileCipher | None = None) -> FileVersion | None:
         _, current = self._read_session(cipher)
         if self._has_snapshot and current != self._version:
             raise ConfigurationError("Кэш сессии уже изменён другим клиентом.")
@@ -252,7 +239,7 @@ class EncryptedFileStorage(BaseSessionStorage):
             raw_json = _encode_session(session_data)
             if raw_json is None:
                 return
-            cipher = get_host_cipher()
+            cipher = file_cipher(get_host_cipher(), get_machine_fingerprint, "session")
             encrypted = cipher.encrypt(raw_json.encode("utf-8"))
             if len(encrypted) > _MAX_SESSION_BYTES:
                 raise ConfigurationError("Превышен размер файла кэша сессии.")

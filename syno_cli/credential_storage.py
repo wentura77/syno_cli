@@ -12,14 +12,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal, Optional
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
 from keyring.errors import KeyringError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from syno_cli.exceptions import ConfigurationError
+from syno_cli.file_cipher import FileCipher, file_cipher
 from syno_cli.keyring_access import delete_entry, is_keyring_available, read_entry, write_entry
 from syno_cli.private_files import FileVersion, read_private, remove_version, write_version
-from syno_cli.session_storage import decrypt_record, get_host_cipher
+from syno_cli.session_storage import get_host_cipher, get_machine_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -57,14 +58,15 @@ class _CredentialSnapshot:
 
 
 def _read_file(
-    path: Path, key: str | None, cipher: Fernet | None = None
+    path: Path, key: str | None, cipher: FileCipher | None = None
 ) -> _CredentialSnapshot | None:
     try:
         snapshot = read_private(path, _MAX_CREDENTIAL_BYTES, is_secret=True)
     except FileNotFoundError:
         return None
     try:
-        raw = decrypt_record(cipher or get_host_cipher(), snapshot.content)
+        reader = cipher or file_cipher(get_host_cipher(), get_machine_fingerprint, "credentials")
+        raw = reader.decrypt(snapshot.content)
         return _CredentialSnapshot(_decode(raw, key), snapshot.version)
     except (InvalidToken, ValidationError):
         raise ConfigurationError("Файл учётных данных не распознан. Проверьте путь.") from None
@@ -99,7 +101,7 @@ def prepare_credential_write(
         record = _Credentials(user=username, password=password, profile_key=profile_key)
     except ValidationError:
         raise ConfigurationError("Проверьте имя пользователя и пароль.") from None
-    cipher = get_host_cipher()
+    cipher = file_cipher(get_host_cipher(), get_machine_fingerprint, "credentials")
     encrypted = cipher.encrypt(record.model_dump_json(exclude_none=True).encode("utf-8"))
     if len(encrypted) > _MAX_CREDENTIAL_BYTES:
         raise ConfigurationError("Слишком большой объём учётных данных для файлового хранилища.")
